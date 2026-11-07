@@ -11,6 +11,7 @@
     const host = el('div', undefined, {id: 'knowledge-manager'});
     panel.append(host);
     let current = null, selectedSource = '', units = [], pending = false, errorText = '', epoch = 0, candidatePrefill = null;
+    let candidates = [], candidateSelection = new Set(), candidateEdits = new Map(), candidateBusy = false, candidateMessage = '';
     const clone = value => JSON.parse(JSON.stringify(value));
     const id = prefix => `${prefix}-${crypto.randomUUID ? crypto.randomUUID() : Date.now() + '-' + Math.random().toString(16).slice(2)}`;
     const canWrite = () => workspace.capability.available && workspace.capability.capabilities?.knowledge;
@@ -107,6 +108,110 @@
       knowledgeUpdated();
       if (collection === 'relations') candidatePrefill = null;
       errorText = '已保存知识；请复检论文。原文未改动。'; render();
+    }
+    function candidateChanges(candidate) {
+      const edit = candidateEdits.get(candidate.candidate_id) || {};
+      const changes = {};
+      if (edit.canonical_name !== undefined && edit.canonical_name.trim() !== (candidate.canonical_name || '')) changes.canonical_name = edit.canonical_name.trim();
+      if (candidate.kind === 'symbol' && edit.meaning !== undefined && edit.meaning.trim() !== (candidate.meaning || '')) changes.meaning = edit.meaning.trim();
+      if (candidate.kind === 'acronym') {
+        const acronym = candidate.acronym || {};
+        const short = (edit.acronymShort ?? acronym.short ?? '').trim();
+        const expansion = (edit.acronymExpansion ?? acronym.expansion ?? '').trim();
+        if (short !== (acronym.short || '') || expansion !== (acronym.expansion || '')) changes.acronym = {short, expansion: expansion || null};
+      }
+      return changes;
+    }
+    function mergeCandidate(value) {
+      const index = candidates.findIndex(item => item.candidate_id === value.candidate_id);
+      if (index < 0) candidates.push(value); else candidates[index] = {...candidates[index], ...value};
+    }
+    async function discoverCandidates() {
+      if (candidateBusy || !canWrite() || workspace.capability.stale || !workspace.report?.input_id) return;
+      candidateBusy = true; candidateMessage = '正在扫描当前检查的可靠原文…'; render();
+      try {
+        const result = await api('knowledge/discover', {input_id: workspace.report.input_id});
+        candidates = result.candidates || []; candidateSelection.clear(); candidateMessage = candidates.length ? `发现 ${candidates.length} 个候选；候选仍需作者确认。` : '当前可靠原文没有发现候选。';
+      } catch (error) { candidateMessage = error.message; }
+      finally { candidateBusy = false; render(); }
+    }
+    async function refreshCandidates() {
+      if (candidateBusy || !canWrite()) return;
+      candidateBusy = true; candidateMessage = '正在读取候选历史…'; render();
+      try {
+        const result = await api('knowledge/candidates');
+        candidates = result.candidates || []; candidateSelection.clear(); candidateMessage = candidates.length ? `已读取 ${candidates.length} 个候选。` : '没有已保存候选。';
+      } catch (error) { candidateMessage = error.message; }
+      finally { candidateBusy = false; render(); }
+    }
+    async function decideCandidates(action) {
+      if (candidateBusy || !canWrite() || workspace.capability.stale || !workspace.report?.input_id || !current) return;
+      const selected = candidates.filter(candidate => candidateSelection.has(candidate.candidate_id) && candidate.lifecycle === 'current');
+      if (!selected.length) { candidateMessage = '请先选择当前候选。'; render(); return; }
+      const reason = host.querySelector('[aria-label="候选决定理由"]')?.value.trim();
+      if (!reason) { candidateMessage = '批量操作需要填写候选决定理由。'; render(); return; }
+      const decisions = selected.map(candidate => ({candidate_id: candidate.candidate_id, action, reason,
+        changes: candidateChanges(candidate), decision_id: id('candidate-decision')}));
+      if (action === 'edit' && decisions.some(item => !Object.keys(item.changes).length)) { candidateMessage = '编辑操作至少需要修改一个候选字段。'; render(); return; }
+      candidateBusy = true; candidateMessage = action === 'confirm' ? '正在确认候选并写入知识…' : action === 'reject' ? '正在记录拒绝决定…' : '正在保存候选编辑…'; render();
+      try {
+        const result = await api('knowledge/candidates/decisions', {input_id: workspace.report.input_id,
+          expected_source: current.source, expected_revision: current.revision, expected_hash: current.content_hash, decisions});
+        current = result.knowledge || current;
+        (result.candidates || []).forEach(mergeCandidate);
+        candidateSelection.clear(); candidateMessage = action === 'confirm' ? '已确认候选并写入知识；请复检论文。' : '候选决定已保存。';
+        knowledgeUpdated();
+      } catch (error) { candidateMessage = error.message; }
+      finally { candidateBusy = false; render(); }
+    }
+    function candidatePanel() {
+      const section = el('section', undefined, {id: 'knowledge-candidates'});
+      section.append(el('h3', '自动发现候选'));
+      section.append(el('p', '候选只来自当前检查的可靠原文。候选不是作者确认的知识；系统不会根据首字母、相似文本或数学字母自动确认关系。'));
+      const toolbar = el('div');
+      const discover = button('发现候选', discoverCandidates), refresh = button('读取已保存候选', refreshCandidates);
+      const confirm = button('批量确认选中候选', () => decideCandidates('confirm'));
+      const reject = button('批量拒绝选中候选', () => decideCandidates('reject'));
+      const edit = button('保存选中候选编辑', () => decideCandidates('edit'));
+      discover.disabled = refresh.disabled = candidateBusy || workspace.capability.stale || !workspace.report?.input_id;
+      confirm.disabled = reject.disabled = edit.disabled = candidateBusy || workspace.capability.stale || !workspace.report?.input_id || !current;
+      toolbar.append(discover, refresh, confirm, reject, edit);
+      const reason = el('input', undefined, {type: 'text', 'aria-label': '候选决定理由', placeholder: '候选决定理由'});
+      reason.value = '作者在候选面板中确认';
+      const reasonLabel = el('label', '决定理由 '); reasonLabel.append(reason); toolbar.append(reasonLabel);
+      section.append(toolbar, el('p', candidateMessage || '尚未发现候选。', {role: 'status', 'data-candidate-status': ''}));
+      if (!candidates.length) { section.append(el('p', '没有候选项。点击“发现候选”扫描当前可靠原文。')); return section; }
+      section.append(el('p', `候选 ${candidates.length} 项；已选 ${candidateSelection.size} 项。`));
+      candidates.forEach(candidate => {
+        const row = el('article', undefined, {class: 'knowledge-candidate'});
+        const checkbox = el('input', undefined, {type: 'checkbox', 'aria-label': `选择候选 ${candidate.candidate_id}`});
+        checkbox.checked = candidateSelection.has(candidate.candidate_id);
+        checkbox.disabled = candidate.lifecycle !== 'current' || candidateBusy;
+        checkbox.addEventListener('change', () => { if (checkbox.checked) candidateSelection.add(candidate.candidate_id); else candidateSelection.delete(candidate.candidate_id); render(); });
+        row.append(el('h4', `${candidate.kind} · ${candidate.canonical_name || candidate.name} · ${candidate.review_state || 'unreviewed'} · ${candidate.lifecycle}`), checkbox);
+        const name = el('input', undefined, {type: 'text', 'aria-label': `候选名称 ${candidate.candidate_id}`});
+        name.value = candidate.canonical_name || candidate.name || '';
+        name.addEventListener('input', () => { const editValue = candidateEdits.get(candidate.candidate_id) || {}; editValue.canonical_name = name.value; candidateEdits.set(candidate.candidate_id, editValue); });
+        const nameLabel = el('label', `候选名称 ${candidate.candidate_id} `); nameLabel.append(name); row.append(nameLabel);
+        if (candidate.kind === 'symbol') {
+          const meaning = el('input', undefined, {type: 'text', 'aria-label': `候选符号含义 ${candidate.candidate_id}`});
+          meaning.value = candidate.meaning || '';
+          meaning.addEventListener('input', () => { const editValue = candidateEdits.get(candidate.candidate_id) || {}; editValue.meaning = meaning.value; candidateEdits.set(candidate.candidate_id, editValue); });
+          const meaningLabel = el('label', `候选符号含义 ${candidate.candidate_id} `); meaningLabel.append(meaning); row.append(meaningLabel);
+        }
+        if (candidate.kind === 'acronym') {
+          const expansion = el('input', undefined, {type: 'text', 'aria-label': `候选缩写全称 ${candidate.candidate_id}`});
+          expansion.value = candidate.acronym?.expansion || '';
+          expansion.addEventListener('input', () => { const editValue = candidateEdits.get(candidate.candidate_id) || {}; editValue.acronymExpansion = expansion.value; candidateEdits.set(candidate.candidate_id, editValue); });
+          const expansionLabel = el('label', `候选缩写全称 ${candidate.candidate_id} `); expansionLabel.append(expansion); row.append(expansionLabel);
+        }
+        const sources = candidate.sources || candidate.evidence || [];
+        row.append(el('p', `作用域：${candidate.scope?.id || '未知'} · ${sources.map(evidence => `${evidence.file}:${evidence.start_line}:${evidence.start_column}-${evidence.end_line}:${evidence.end_column}`).join('；')}`));
+        row.append(el('pre', sources.map(evidence => evidence.quote).join('\n')));
+        row.append(button('查看候选原文证据', event => workspace.showEvidence({message: candidate.canonical_name || candidate.name, evidence: sources, lifecycle: candidate.lifecycle, origin: candidate.origin}, event.currentTarget)));
+        section.append(row);
+      });
+      return section;
     }
     function conceptForm(existing) {
       const {form, details} = formSection(existing ? `编辑概念：${existing.canonical_name}` : '登记概念 / 术语 / 缩写');
@@ -263,6 +368,7 @@
           catch (error) { status(error.message); }
         })); return;
       }
+      host.append(candidatePanel());
       conceptForm(); symbolForm(); roleForm(); relationForm(); exceptionForm();
       host.append(el('h3', `概念 ${current.registry.concepts.length} · 符号 ${current.registry.symbol_bindings.length} · 角色 ${current.registry.occurrences.length} · 关系 ${current.registry.relations.length}`));
       current.registry.concepts.forEach(conceptForm);

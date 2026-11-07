@@ -143,3 +143,117 @@ class CheckStore:
             row = connection.execute("SELECT run_id FROM runs WHERE paper_id=? AND status IN " +
                                      ("('completed')" if successful else "('completed','partial')") + " ORDER BY sequence DESC LIMIT 1", (paper_id,)).fetchone()
         return self.get_run(row[0]) if row else None
+
+    def save_candidates(self, run_id, candidates):
+        """Persist heuristic or AI candidates without changing the knowledge file."""
+        with self._connect() as connection:
+            run = connection.execute("SELECT paper_id FROM runs WHERE run_id=?", (run_id,)).fetchone()
+            if run is None:
+                raise ValueError("candidate run does not exist")
+            for candidate in candidates:
+                candidate_id = candidate.get("candidate_id")
+                if not isinstance(candidate_id, str) or not candidate_id:
+                    raise ValueError("candidate_id is required")
+                row = connection.execute("SELECT status,payload_json FROM candidates WHERE candidate_id=?",
+                                         (candidate_id,)).fetchone()
+                payload = dict(candidate)
+                if row is not None:
+                    previous = json.loads(row["payload_json"])
+                    payload["operation_history"] = previous.get("operation_history", [])
+                    for key in ("canonical_name", "name", "scope", "allowed_names", "aliases", "acronym",
+                                "symbol", "meaning", "type", "dimensions", "notes"):
+                        if key in previous:
+                            payload[key] = previous[key]
+                    payload["status"] = row["status"]
+                    payload["review_state"] = {
+                        "confirmed": "confirmed", "rejected": "rejected", "candidate": "unreviewed"
+                    }.get(row["status"], "unreviewed")
+                status = payload.get("status", "candidate")
+                if status not in {"candidate", "confirmed", "rejected", "stale"}:
+                    raise ValueError("invalid candidate status")
+                connection.execute(
+                    "INSERT INTO candidates(candidate_id,run_id,status,payload_json) VALUES(?,?,?,?) "
+                    "ON CONFLICT(candidate_id) DO UPDATE SET run_id=excluded.run_id,status=excluded.status,payload_json=excluded.payload_json",
+                    (candidate_id, run_id, status, canonical_json(payload)),
+                )
+            self._event(connection, run_id, "candidates_discovered", {
+                "count": len(candidates),
+                "candidate_ids": [candidate.get("candidate_id") for candidate in candidates],
+            })
+        return self.list_candidates(run["paper_id"], run_id=run_id)
+
+    def list_candidates(self, paper_id, *, run_id=None):
+        query = ("SELECT c.candidate_id,c.run_id,c.status,c.payload_json,r.sequence "
+                 "FROM candidates c JOIN runs r ON r.run_id=c.run_id WHERE r.paper_id=?")
+        values = [paper_id]
+        if run_id is not None:
+            query += " AND c.run_id=?"
+            values.append(run_id)
+        query += " ORDER BY r.sequence DESC, c.candidate_id"
+        with self._connect() as connection:
+            rows = connection.execute(query, values).fetchall()
+        result = []
+        for row in rows:
+            payload = json.loads(row["payload_json"])
+            payload["candidate_id"] = row["candidate_id"]
+            payload["run_id"] = row["run_id"]
+            payload["status"] = row["status"]
+            payload["review_state"] = {
+                "confirmed": "confirmed", "rejected": "rejected", "candidate": "unreviewed"
+            }.get(row["status"], payload.get("review_state", "unreviewed"))
+            result.append(payload)
+        return result
+
+    def candidate(self, candidate_id):
+        with self._connect() as connection:
+            row = connection.execute("SELECT candidate_id,run_id,status,payload_json FROM candidates WHERE candidate_id=?",
+                                     (candidate_id,)).fetchone()
+        if row is None:
+            return None
+        payload = json.loads(row["payload_json"])
+        payload.update(candidate_id=row["candidate_id"], run_id=row["run_id"], status=row["status"])
+        return payload
+
+    def update_candidates(self, run_id, updates):
+        """Apply candidate-only decisions and retain their operation history."""
+        with self._connect() as connection:
+            run = connection.execute("SELECT paper_id FROM runs WHERE run_id=?", (run_id,)).fetchone()
+            if run is None:
+                raise ValueError("candidate run does not exist")
+            updated = []
+            for update in updates:
+                candidate_id = update["candidate_id"]
+                row = connection.execute("SELECT status,payload_json FROM candidates WHERE candidate_id=? AND run_id=?",
+                                         (candidate_id, run_id)).fetchone()
+                if row is None:
+                    raise ValueError("candidate does not belong to the selected run")
+                payload = json.loads(row["payload_json"])
+                history = list(payload.get("operation_history", []))
+                decision_id = update["decision_id"]
+                existing = next((item for item in history if item.get("decision_id") == decision_id), None)
+                comparable = {key: update.get(key) for key in ("action", "reason", "changes", "decision_id")}
+                if existing is not None:
+                    if any(existing.get(key) != value for key, value in comparable.items()):
+                        raise ValueError("candidate decision ID was reused")
+                    updated.append(payload)
+                    continue
+                changes = update.get("changes") or {}
+                if not isinstance(changes, dict):
+                    raise ValueError("candidate changes must be an object")
+                payload.update(changes)
+                action = update["action"]
+                status = {"confirm": "confirmed", "reject": "rejected", "edit": "candidate"}.get(action)
+                if status is None:
+                    raise ValueError("invalid candidate decision action")
+                payload["status"] = status
+                payload["review_state"] = {"confirmed": "confirmed", "rejected": "rejected", "candidate": "unreviewed"}[status]
+                history.append({**comparable, "at": datetime.now(timezone.utc).isoformat()})
+                payload["operation_history"] = history
+                connection.execute("UPDATE candidates SET status=?,payload_json=? WHERE candidate_id=? AND run_id=?",
+                                   (status, canonical_json(payload), candidate_id, run_id))
+                self._event(connection, run_id, "candidate_decision", {
+                    "candidate_id": candidate_id, "action": action, "decision_id": decision_id,
+                    "reason": update.get("reason", ""),
+                })
+                updated.append(payload)
+        return updated

@@ -400,6 +400,57 @@ class KnowledgeStore:
             value['decisions'].append(decision)
             return self._write_locked(value, current)
 
+    def decide_many(self, decisions: list[dict], *, expected_revision: int, expected_hash: str,
+                    preflight=None) -> dict:
+        """Apply a batch of author decisions in one conditional knowledge write."""
+        if not decisions:
+            raise KnowledgeValidationError('at least one decision is required')
+        with self._lock():
+            current = self.read()
+            self._condition(current, expected_revision, expected_hash)
+            if current['status'] == 'corrupt':
+                raise KnowledgeCorrupt(current['error'])
+            value = deepcopy(current['registry'])
+            used = {decision.get('request_id') for decision in value['decisions'] if decision.get('request_id')}
+            for item in decisions:
+                collection = item.get('collection')
+                object_id = item.get('object_id')
+                request_id = item.get('request_id')
+                if collection not in COLLECTIONS or not isinstance(object_id, str) or not object_id:
+                    raise KnowledgeValidationError('batch decision collection or object ID is invalid')
+                if not isinstance(request_id, str) or not request_id or request_id in used:
+                    raise KnowledgeConflict('batch decision request ID is missing or already used')
+                used.add(request_id)
+                changes = item.get('changes')
+                if changes is not None and not isinstance(changes, dict):
+                    raise KnowledgeValidationError('batch decision changes must be an object or null')
+                index = next((i for i, record in enumerate(value[collection]) if record['id'] == object_id), None)
+                before = deepcopy(value[collection][index]) if index is not None else None
+                after = ({**(before or {}), **deepcopy(changes), 'id': object_id} if changes is not None else None)
+                if index is not None:
+                    value[collection].pop(index)
+                if after is not None:
+                    value[collection].insert(index if index is not None else len(value[collection]), after)
+                value['decisions'].append({
+                    'id': uuid4().hex,
+                    'collection': collection,
+                    'object_id': object_id,
+                    'action': item.get('action', 'edit'),
+                    'reason': item.get('reason', ''),
+                    'author': item.get('author', 'author'),
+                    'timestamp': datetime.now(timezone.utc).isoformat(),
+                    'evidence_fingerprint': item.get('evidence_fingerprint', ''),
+                    'scope': deepcopy(item.get('scope', {'id': 'project', 'domain': 'project'})),
+                    'before': before,
+                    'after': after,
+                    'request_id': request_id,
+                    **({'input_id': item['input_id']} if item.get('input_id') else {}),
+                })
+            validate_registry(value)
+            if preflight is not None:
+                preflight(deepcopy(value))
+            return self._write_locked(value, current)
+
     def undo_decision(self, decision_id: str, *, expected_revision: int, expected_hash: str,
                       reason='Author undid decision', author='author', preflight=None) -> dict:
         with self._lock():

@@ -69,6 +69,12 @@ def dispatch(coordinator, paper_id, suffix, method, query, body=None):
         return coordinator.cancel(paper_id, parts[1]), 200
     if suffix == 'knowledge/evidence' and method == 'GET':
         return coordinator.evidence(paper_id, cursor=int(one('cursor', '0')), limit=int(one('limit', '50'))), 200
+    if suffix in ('knowledge/discover', 'knowledge/candidates') and method == 'POST':
+        return coordinator.discover_candidates(paper_id, body), 200
+    if suffix == 'knowledge/candidates' and method == 'GET':
+        return coordinator.candidates(paper_id), 200
+    if suffix in ('knowledge/candidates/decisions', 'knowledge/candidate-decisions') and method == 'POST':
+        return coordinator.decide_candidates(paper_id, body), 200
     if suffix == 'knowledge' and method in ('GET', 'POST'):
         return coordinator.knowledge(paper_id, body if method == 'POST' else None, source=one('source')), 200
     if len(parts) == 3 and parts[0] == 'findings' and parts[2] == 'annotation' and method == 'POST':

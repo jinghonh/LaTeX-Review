@@ -307,6 +307,243 @@ class CheckCoordinator:
                 'units': units[cursor:end], 'total': len(units),
                 'next_cursor': str(end) if end < len(units) else None, 'truncated': end < len(units)}
 
+    def _candidate_document(self, context, report):
+        document = context.get('document')
+        if document and document.snapshot.content_id == report['input']['content_id']:
+            return document
+        configuration = self._configuration(context)
+        snapshot = capture_snapshot(context['paper']['entry'], root=context['paper']['root'],
+                                    configuration=configuration, include_title=True)
+        if snapshot.content_id != report['input']['content_id']:
+            raise CheckError('stale_input', '当前论文检查结果已过期，请先重新检查', 409, action='run_checks')
+        document = build_check_document(snapshot)
+        context['document'] = document
+        return document
+
+    @staticmethod
+    def _candidate_current(payload, input_id):
+        payload['lifecycle'] = 'current' if input_id and payload.get('input_id') == input_id else 'stale'
+        if payload['lifecycle'] == 'stale' and payload.get('status') == 'candidate':
+            payload['review_state'] = 'unreviewed'
+        return payload
+
+    def candidates(self, paper_id):
+        """Return the durable candidate index with current-input lifecycle labels."""
+        context = self._paper(paper_id)
+        store = context['store']
+        try:
+            report = self.report(paper_id)
+            current_input = report['input_id'] if self._fresh(context, report) else None
+        except CheckError:
+            report, current_input = None, None
+        values = [self._candidate_current(value, current_input) for value in store.list_candidates(paper_id)]
+        return {
+            'paper_id': paper_id,
+            'input_id': current_input,
+            'content_id': report['input']['content_id'] if report and current_input else None,
+            'source': self._knowledge(context).source,
+            'status': 'current' if current_input else 'stale' if values else 'empty',
+            'total': len(values),
+            'candidates': values,
+        }
+
+    def discover_candidates(self, paper_id, body=None):
+        """Discover local heuristic candidates from the current reliable snapshot."""
+        body = body or {}
+        allowed = {'input_id'}
+        if set(body) - allowed:
+            raise CheckError('unknown_field', '候选发现请求包含未知字段')
+        context = self._paper(paper_id)
+        report = self.report(paper_id)
+        if body.get('input_id') not in (None, report['input_id']):
+            raise CheckError('stale_input', '候选发现请求绑定了旧检查输入，请刷新', 409, action='run_checks')
+        if not self._fresh(context, report):
+            raise CheckError('stale_input', '当前论文检查结果已过期，请先重新检查', 409, action='run_checks')
+        document = self._candidate_document(context, report)
+        knowledge = self._knowledge(context).read()
+        current_run = context['store'].current(paper_id)
+        if not current_run or current_run.get('input_id') != report['input_id']:
+            raise CheckError('not_checked', '尚无与当前输入匹配的检查运行', 409, action='run_checks')
+        from .knowledge_candidates import discover
+        result = discover(document, input_id=report['input_id'], knowledge_revision=knowledge['revision'],
+                          run_id=current_run['run_id'])
+        stored = context['store'].save_candidates(current_run['run_id'], result['candidates'])
+        values = [self._candidate_current(value, report['input_id']) for value in stored]
+        result['paper_id'] = paper_id
+        result['candidates'] = values
+        result['total'] = len(values)
+        return result
+
+    @staticmethod
+    def _candidate_scope(candidate):
+        scope = candidate.get('scope') or {'id': 'body', 'domain': 'body'}
+        if not isinstance(scope, dict) or not isinstance(scope.get('id'), str) or not scope['id']:
+            raise CheckError('candidate_edit_required', '候选作用域必须包含非空标识')
+        result = {'id': scope['id'], 'domain': scope.get('domain', 'body')}
+        if result['domain'] not in {'project', 'abstract', 'body', 'supplement', 'section', 'theorem', 'proof', 'algorithm', 'local'}:
+            raise CheckError('candidate_edit_required', '候选作用域类型无效')
+        if scope.get('entry'):
+            result['entry'] = scope['entry']
+        if scope.get('node_id'):
+            result['node_id'] = scope['node_id']
+        return result
+
+    @staticmethod
+    def _candidate_sources(candidate):
+        sources = candidate.get('sources') or candidate.get('evidence') or []
+        if not isinstance(sources, list) or not sources:
+            raise CheckError('evidence_required', '候选确认需要原文证据', 409)
+        return sources
+
+    def _candidate_record(self, candidate, paper_id):
+        """Convert one edited candidate into a confirmed registry object."""
+        kind = candidate.get('kind')
+        name = str(candidate.get('canonical_name') or candidate.get('name') or '').strip()
+        if not name:
+            raise CheckError('candidate_edit_required', '候选正式名称不能为空')
+        sources = self._candidate_sources(candidate)
+        scope = self._candidate_scope(candidate)
+        object_id = 'candidate-' + str(candidate['candidate_id']).removeprefix('candidate-')
+        if kind in {'concept', 'term', 'acronym'}:
+            record = {
+                'id': object_id,
+                'canonical_name': name,
+                'status': 'confirmed',
+                'source': 'author_confirmed',
+                'scope': scope,
+                'definitions': sources,
+                'allowed_names': [],
+                'contexts': [scope.get('domain', 'body')],
+                'type': kind,
+            }
+            aliases = candidate.get('allowed_names') or candidate.get('aliases') or []
+            if isinstance(aliases, str):
+                aliases = [aliases]
+            if not isinstance(aliases, list) or any(not isinstance(value, str) or not value.strip() for value in aliases):
+                raise CheckError('candidate_edit_required', '允许名称必须是非空字符串列表')
+            record['allowed_names'] = [value.strip() for value in aliases]
+            acronym = candidate.get('acronym')
+            if kind == 'acronym' or acronym:
+                if not isinstance(acronym, dict) or not isinstance(acronym.get('short'), str) or not acronym['short'].strip():
+                    raise CheckError('candidate_edit_required', '缩写候选需要缩写文本')
+                expansion = acronym.get('expansion')
+                if expansion is not None and (not isinstance(expansion, str) or not expansion.strip()):
+                    raise CheckError('candidate_edit_required', '缩写全称必须为空或非空字符串')
+                if expansion:
+                    record['acronym'] = {'short': acronym['short'].strip(), 'expansion': expansion.strip()}
+                    if acronym['short'].strip() not in record['allowed_names']:
+                        record['allowed_names'].append(acronym['short'].strip())
+                elif kind == 'acronym':
+                    record['allowed_names'].append(acronym['short'].strip())
+            if candidate.get('notes'):
+                record['notes'] = str(candidate['notes']).strip()
+            return 'concepts', object_id, record, scope, sources
+        if kind == 'symbol':
+            symbol = str(candidate.get('symbol') or name).strip()
+            meaning = str(candidate.get('meaning') or '').strip()
+            if not symbol or not meaning:
+                raise CheckError('candidate_edit_required', '确认符号前必须编辑并填写符号含义')
+            record = {
+                'id': object_id,
+                'symbol': symbol,
+                'meaning': meaning,
+                'scope': scope,
+                'evidence': sources,
+                'status': 'confirmed',
+                'source': 'author_confirmed',
+            }
+            for field in ('type', 'dimensions', 'notes'):
+                if candidate.get(field):
+                    record[field] = str(candidate[field]).strip()
+            return 'symbol_bindings', object_id, record, scope, sources
+        raise CheckError('candidate_kind', '不支持的知识候选类型')
+
+    def decide_candidates(self, paper_id, body):
+        """Apply a batch candidate decision, writing knowledge only for confirmations."""
+        required = {'input_id', 'expected_source', 'expected_revision', 'expected_hash', 'decisions'}
+        if not isinstance(body, dict) or not required <= set(body) or set(body) - required:
+            raise CheckError('candidate_decision', '候选决定缺少字段或包含未知字段')
+        decisions = body['decisions']
+        if not isinstance(decisions, list) or not decisions or len(decisions) > 100:
+            raise CheckError('candidate_decision', '候选决定必须包含 1–100 项')
+        context = self._paper(paper_id)
+        report = self.report(paper_id)
+        if body['input_id'] != report['input_id'] or not self._fresh(context, report):
+            raise CheckError('stale_input', '候选证据已过期，请重新检查', 409, action='run_checks')
+        store = self._knowledge(context)
+        self._expected_source(store, body)
+        current_knowledge = store.read()
+        store._condition(current_knowledge, body['expected_revision'], body['expected_hash'])
+        current_run = context['store'].current(paper_id)
+        if not current_run or current_run.get('input_id') != report['input_id']:
+            raise CheckError('stale_input', '候选运行已过期，请重新发现', 409, action='discover_candidates')
+        selected = {}
+        for item in decisions:
+            if not isinstance(item, dict) or set(item) - {'candidate_id', 'action', 'reason', 'changes', 'decision_id'}:
+                raise CheckError('candidate_decision', '候选决定字段无效')
+            if (not isinstance(item.get('candidate_id'), str) or not item['candidate_id']
+                    or item.get('action') not in {'confirm', 'reject', 'edit'}
+                    or not isinstance(item.get('decision_id'), str) or not item['decision_id']):
+                raise CheckError('candidate_decision', '候选决定需要 candidate_id、action 和 decision_id')
+            if not isinstance(item.get('reason'), str) or not item['reason'].strip():
+                raise CheckError('candidate_decision', '每个候选决定都需要理由')
+            candidate = context['store'].candidate(item['candidate_id'])
+            if not candidate or candidate.get('input_id') != report['input_id'] or candidate.get('run_id') != current_run['run_id']:
+                raise CheckError('stale_input', '候选不属于当前检查输入，请重新发现', 409, action='discover_candidates')
+            if candidate.get('status') == 'rejected' and item['action'] == 'confirm':
+                raise CheckError('candidate_decision', '已拒绝候选需要先编辑后再确认')
+            if item['candidate_id'] in selected:
+                raise CheckError('candidate_decision', '同一批次不能重复决定同一候选')
+            selected[item['candidate_id']] = (item, candidate)
+
+        knowledge_decisions = []
+        candidate_updates = []
+        for item, candidate in selected.values():
+            changes = item.get('changes') or {}
+            if not isinstance(changes, dict):
+                raise CheckError('candidate_decision', '候选编辑必须是对象')
+            if set(changes) - {'canonical_name', 'name', 'allowed_names', 'aliases', 'acronym', 'symbol', 'meaning', 'type', 'dimensions', 'notes', 'scope'}:
+                raise CheckError('candidate_decision', '候选编辑包含不允许的字段')
+            edited = dict(candidate)
+            edited.update(changes)
+            if 'name' in changes and 'canonical_name' not in changes:
+                edited['canonical_name'] = changes['name']
+            if item['action'] == 'confirm':
+                collection, object_id, record, scope, sources = self._candidate_record(edited, paper_id)
+                knowledge_decisions.append({
+                    'collection': collection,
+                    'object_id': object_id,
+                    'changes': record,
+                    'action': 'confirm',
+                    'reason': item['reason'].strip(),
+                    'author': 'author',
+                    'evidence_fingerprint': identity_hash(sources),
+                    'scope': scope,
+                    'request_id': item['decision_id'],
+                    'input_id': report['input_id'],
+                })
+            candidate_updates.append({
+                'candidate_id': candidate['candidate_id'], 'action': item['action'],
+                'reason': item['reason'].strip(), 'changes': changes,
+                'decision_id': item['decision_id'],
+            })
+        if knowledge_decisions:
+            current_knowledge = store.decide_many(
+                knowledge_decisions,
+                expected_revision=body['expected_revision'], expected_hash=body['expected_hash'],
+                preflight=lambda registry: self._validate_registry_evidence(context, paper_id, registry),
+            )
+        updated = context['store'].update_candidates(current_run['run_id'], candidate_updates)
+        with self.lock:
+            context['generation'] += 1
+        return {
+            'paper_id': paper_id,
+            'input_id': report['input_id'],
+            'knowledge_revision': current_knowledge['revision'] if knowledge_decisions else store.read()['revision'],
+            'knowledge': current_knowledge if knowledge_decisions else store.read(),
+            'candidates': [self._candidate_current(value, report['input_id']) for value in updated],
+        }
+
     def _validate_registry_evidence(self, context, paper_id, registry, *, source_only=False):
         from .registry import validate_registry
         validate_registry(registry)
