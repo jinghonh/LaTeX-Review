@@ -134,12 +134,12 @@
         const cell = liveCells.get(result.id);
         const originalIds = Array.from(cell.original.querySelectorAll('.review-sentence')).map(sentence => sentence.id);
         const translatedIds = result.sentences.map(sentence => result.side + '-' + result.node_id + '-sentence-' + sentence.number);
-        const incomplete = originalIds.length !== translatedIds.length || new Set(translatedIds).size !== translatedIds.length ||
-          translatedIds.some(id => !originalIds.includes(id));
+        const incomplete = originalIds.length > 0 && (originalIds.length !== translatedIds.length || new Set(translatedIds).size !== translatedIds.length ||
+          translatedIds.some(id => !originalIds.includes(id)));
         cell.incomplete = incomplete;
         block.querySelectorAll('.translated-sentence').forEach(sentence => {
           const id = sentence.dataset.originalSentence;
-          if (!originalIds.includes(id) || translatedIds.filter(value => value === id).length !== 1) sentence.dataset.unmatched = 'true';
+          if (originalIds.length > 0 && (!originalIds.includes(id) || translatedIds.filter(value => value === id).length !== 1)) sentence.dataset.unmatched = 'true';
         });
       }
       function insert(container, translation) {
