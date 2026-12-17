@@ -71,6 +71,8 @@ LATEX_REVIEW_BROWSER_SCOPE=function LATEX_REVIEW_REQUIRE_BROWSER=1 \
 
 ## 可比的完整测量
 
+跨平台工作流从 `305a10c` 开始比较。此前版本包含已移除的专项测试，测试集合不同。历史结果单独保留。
+
 [测量入口](../../scripts/measure-tests.py) 在 `LATEX_REVIEW_TEST_SHARDS=auto` 下调用显式分片 runner：CPU不足时为一个完整串行 lane，CPU足够时为 serial + pure 两个 lane；随后只在父 runner 运行同样的两项命令行验证，保留每项结果与耗时。`wall_seconds` 包含 collection、所有 lane、CLI smoke 和证据合并，`pytest_wall_seconds` 记录最长 lane 的 pytest 时间；每个 lane 的 setup/call/teardown、nodeid和进程审计单独保留。输出目录必须是新目录，以免覆盖慢样本或失败样本。设置 `LATEX_REVIEW_TEST_SHARDS=0` 可强制旧的单进程路径。
 
 ```sh

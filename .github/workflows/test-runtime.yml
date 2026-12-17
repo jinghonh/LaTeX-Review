@@ -24,7 +24,8 @@ jobs:
           fetch-depth: 0
       - uses: actions/checkout@v4
         with:
-          ref: 702896fd22bc25c9ef016badde6265eedda68114
+          # Use the first revision without writing-check tests. Missing tests still fail comparison.
+          ref: 305a10cb166445d631cdd16e3444f77e6496f699
           path: before
           fetch-depth: 0
       - uses: actions/setup-python@v5
