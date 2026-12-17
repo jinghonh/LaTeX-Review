@@ -24,8 +24,8 @@ jobs:
           fetch-depth: 0
       - uses: actions/checkout@v4
         with:
-          # Use the first revision without writing-check tests. Missing tests still fail comparison.
-          ref: 305a10cb166445d631cdd16e3444f77e6496f699
+          # Use the post-removal revision with the narrow-screen navigation fix. Missing tests still fail comparison.
+          ref: 502c8d128277b93f35b96e78ca6565304da426f8
           path: before
           fetch-depth: 0
       - uses: actions/setup-python@v5
