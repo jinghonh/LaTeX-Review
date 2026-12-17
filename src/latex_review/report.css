@@ -1475,7 +1475,7 @@ main {
 .section-jump[aria-current="location"] { border-color:transparent; background:#32634f08; box-shadow:inset 3px 0 var(--accent); color:var(--ink); }
 .section-count { white-space:nowrap; color:var(--muted); font-size:11px; }
 .section-legend { font-size:12px; color:var(--muted); }
-.preview-side :is(h1,h2,h3,h4,h5,h6) { scroll-margin-top:160px; }
+.preview-side :is(h1,h2,h3,h4,h5,h6) { scroll-margin-top:max(160px, var(--reading-heading-inset, 0px)); }
 .compare-view .preview-side :is(h1,h2,h3,h4,h5,h6) { scroll-margin-top:20px; }
 @media(min-width:1100px) {
   .sections-open main { margin-left:340px; margin-right:0; max-width:none; }

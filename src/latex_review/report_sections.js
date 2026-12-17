@@ -10,6 +10,17 @@
   const entries = [], byNode = new Map();
   const pairs = new Map(window.reviewNodePairs || []);
   let explicitJump = null;
+
+  // The sticky toolbar can wrap to several lines on narrow screens.
+  const toolbar = document.querySelector('.report-controls');
+  function reserveHeadingInset() {
+    const top = parseFloat(getComputedStyle(toolbar).top) || 0;
+    document.body.style.setProperty('--reading-heading-inset', Math.ceil(top + toolbar.offsetHeight + 16) + 'px');
+  }
+  reserveHeadingInset();
+  if (typeof ResizeObserver !== 'undefined') new ResizeObserver(reserveHeadingInset).observe(toolbar);
+  window.addEventListener('resize', reserveHeadingInset, {passive: true});
+
   function add(node, old) {
     const entry = {node, old, children: [], changes: new Set()};
     entries.push(entry);
