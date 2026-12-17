@@ -13,7 +13,7 @@
 
 ### 针对性调查的证明边界
 
-父代理报告，受控真实 UI/proxy 探测证明同 content ID 下自动任务 B 可替换 manual A：A stale、B completed、界面正常。后续仅在[manual header 测试夹具](<../../../../tests/test_check_entry_proxy.py#L17-L45>)显式配置 `on_save=false`，隔离该测试的 manual-ID 契约；原 20s、精确 header/proxy/content ID 与 run-ID 断言均保留，相关选择 **26 passed / 15.02s**。它证明一种机制与修正后的夹具，不证明原 CI 的精确任务排序或新完整 CI 已通过；应用源 aggregate 未变。
+父代理报告，受控真实 UI/proxy 探测证明同 content ID 下自动任务 B 可替换 manual A：A stale、B completed、界面正常。后续仅在[manual header 测试夹具](<https://github.com/jinghonh/LaTeX-Review/blob/a033a0f57a8f2391beff926e079b2c74a79d30e3/tests/test_check_entry_proxy.py#L17-L45>)显式配置 `on_save=false`，隔离该测试的 manual-ID 契约；原 20s、精确 header/proxy/content ID 与 run-ID 断言均保留，相关选择 **26 passed / 15.02s**。它证明一种机制与修正后的夹具，不证明原 CI 的精确任务排序或新完整 CI 已通过；应用源 aggregate 未变。
 
 standalone 调查仅有一次有界 Linux Chromium **155** 探测（不是 CI 156）：原三次 150ms 误差约 0.1394/0.3763/0.5656px，稳定后还是同一 Range，观察到 paper→window→paper scroll root 转换。不能据此确定托管失败原因或称已修好。当前[失败诊断断言](<../../../../tests/test_reading_position.py#L103-L137>)仅在原误差失败后发额外 RPC，保留所有原等待、Range 和 <3px；通过路径无额外 RPC。相关 **4 passed / 2 skipped / 16.94s** 不是原 macOS 失败销项，新 CI 失败时的 trace 仍待收集。父代理确认产品 JS/CSS 未改、standalone 不走三处 receipt Python 改动；没有新增生产 UI 修复或新配对截图声明。
 

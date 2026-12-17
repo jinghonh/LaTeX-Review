@@ -2,7 +2,7 @@
 
 这是实现者准备的**合成案例集与评估协议**。请求人已授权原案例与指定真实论文的三轮模型验收，并确认第三轮的逐候选评价。合成案例与真实论文分别统计；整体 AI 质量尚未通过，人工主动审查时长未计时。不得用离线固定响应代替真实结果。
 
-固定输入：[四类案例论文](../../../tests/fixtures/writing_checks/semantic_quality/main.tex)，版本 1，SHA-256 `3d67effceff26a8c7fdcbc018cd71a82e436e352cd293567673d30d9b4a9fd45`。首次真实调用前再次核对该哈希，不因模型表现修改案例；修订案例必须另记版本并保留原结果。
+固定输入：[四类案例论文](https://github.com/jinghonh/LaTeX-Review/blob/a033a0f57a8f2391beff926e079b2c74a79d30e3/tests/fixtures/writing_checks/semantic_quality/main.tex)，版本 1，SHA-256 `3d67effceff26a8c7fdcbc018cd71a82e436e352cd293567673d30d9b4a9fd45`。首次真实调用前再次核对该哈希，不因模型表现修改案例；修订案例必须另记版本并保留原结果。
 
 | 编号 / 任务 | 输入节 | 待人工核对的预期边界 |
 | --- | --- | --- |

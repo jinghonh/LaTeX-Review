@@ -28,6 +28,3 @@ case "${1:-full}" in
 esac
 latex-review --help >/dev/null
 latex-review --version >/dev/null
-latex-review-check --help >/dev/null
-latex-review-check query --help >/dev/null
-latex-review-check semantic export --help >/dev/null

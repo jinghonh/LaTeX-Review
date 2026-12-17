@@ -57,7 +57,7 @@ latex-review-local stop
 
 | 需求 | 文档 |
 | --- | --- |
-| 全文写作检查、知识确认与候选语义审查 | [写作检查](docs/guides/writing-check.md) |
+| 对比两版论文的引用、标签和公式编号 | [论文规则诊断](docs/reference/paper-rules.md) |
 | 论文工作台、故障诊断与只读报告历史 | [本地论文工作台](docs/guides/local-workbench.md) |
 | 安装、比较来源与配置 | [使用指南](docs/guides/user-guide.md) |
 | 多入口与只读论文项目 | [外部项目配置](docs/guides/multi-entry-projects.md) |
@@ -78,7 +78,7 @@ PDF 编译通过 `--compile` 启用，需要安装 `latexmk` 和 TeX。
 ```sh
 python -m pip install '.[test]'
 python -m playwright install chromium
-LATEX_REVIEW_REQUIRE_BROWSER=1 LATEX_REVIEW_FUNCTIONAL_ONLY=1 ./scripts/verify-macos.sh
+LATEX_REVIEW_REQUIRE_BROWSER=1 ./scripts/verify-macos.sh
 ```
 
 接口定义见[公共数据契约](docs/reference/data-contract.md)。

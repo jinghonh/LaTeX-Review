@@ -71,6 +71,10 @@ def test_rule_status_evidence_sources_and_report(tmp_path):
     machine = json.loads(report.diff_json.read_text(encoding="utf-8"))
     separate = json.loads((report.directory / "diagnostics.json").read_text(encoding="utf-8"))
     assert machine["diagnostics"] == separate["diagnostics"]
+    assert not (report.directory / "checks.json").exists()
+    assert not (report.directory / "checks-page.json").exists()
+    html = report.html.read_text(encoding="utf-8")
+    assert "review-workspace" not in html and "checks-data" not in html
     assert "规则状态：既有" not in report.html.read_text(encoding="utf-8")
     assert any(item["code"] == "duplicate_label" and len(item["related_sources_new"]) == 2
                for item in machine["diagnostics"])
@@ -295,3 +299,15 @@ def test_missing_input_outside_bibliography_does_not_hide_citation_rule(tmp_path
         citation = next(item for item in check_rules(before, after)
                         if item.code == "bibliography_key_unresolved")
     assert citation.rule_status == "existing"
+
+
+def test_external_reference_diagnostics_still_use_aux_labels(tmp_path):
+    text = (r"\documentclass{article}\externaldocument[ext:]{supplement}"
+            r"\begin{document}\ref{ext:known}\ref{ext:lost}\ref{local}\end{document}")
+    old, new = _pair(tmp_path, text, text)
+    for directory in (old, new):
+        (directory / "supplement.aux").write_text(r"\relax\newlabel{known}{{1}{1}{}{}}")
+    with resolve_sources(entry="main.tex", old_dir=old, new_dir=new) as pair:
+        rules = check_rules(parse_project(pair.old.expand()), parse_project(pair.new.expand()))
+    assert {item.evidence[0] for item in rules if item.code == "unresolved_reference"} == {
+        "键：ext:lost", "键：local"}

@@ -1,6 +1,4 @@
 """Cold live startup builds once in its final owner; replacement rollback stays two-phase."""
-from hashlib import sha256
-import json
 from pathlib import Path
 from threading import Event
 from types import SimpleNamespace
@@ -180,16 +178,12 @@ def test_real_private_initial_publication_and_first_save_share_one_resident_work
     started = [line for log in logs for line in log.read_text().splitlines() if 'worker_started' in line]
     assert len(started) == 1 and 'kind=live ' in started[0]
     assert all('kind=build-live' not in line for line in started)
-    initial = json.loads((output / 'checks-page.json').read_text())
-    assert initial['files']['main.tex'] == sha256(entry.read_bytes()).hexdigest()
-    with entry.open('a') as stream:
-        stream.write('\n% first real save\n')
-    expected = sha256(entry.read_bytes()).hexdigest()
-    def updated():
-        page = json.loads((output / 'checks-page.json').read_text())
-        return page if page['files']['main.tex'] == expected else None
-    current = eventually(updated, timeout=20)
-    assert current['content_id'] != initial['content_id']
+    report = output / 'report.html'
+    assert 'Initial owner text.' in report.read_text()
+    assert not (output / 'checks-page.json').exists()
+    assert not (output / 'checks.json').exists()
+    entry.write_text(entry.read_text().replace('Initial owner text.', 'Updated owner text.'))
+    eventually(lambda: 'Updated owner text.' in report.read_text(), timeout=20)
     assert papers(local)[0]['slots']['live']['pid'] == first_pid
     assert fetch_report(link)[0] == 200
     result = local.cli('local_service', 'stop-paper', record['paper_id'], '--kind', 'live')

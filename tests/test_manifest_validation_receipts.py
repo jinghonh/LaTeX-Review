@@ -5,13 +5,11 @@ import json
 import os
 import sys
 import threading
-from types import SimpleNamespace
 
 import pytest
 
 from latex_review.annotations import content as c
 from latex_review.annotations import MANIFEST, AnnotationError
-from latex_review.checks.http import _status_content_identity
 from latex_review import contract
 
 LEGACY_VALIDATE = c.validate_content
@@ -103,17 +101,14 @@ def test_serialized_producer_meta_matches_legacy_and_ignores_later_caller_mutati
     with pytest.raises(AnnotationError): c.content_meta(value)
 
 
-def test_producer_notifier_status_export_share_one_canonical_raw_validation(tmp_path, monkeypatch):
+def test_producer_and_readers_share_one_canonical_raw_validation(tmp_path, monkeypatch):
     value = manifest()
     expected = c.content_meta(value)
     raw = encode(value)
     (tmp_path / MANIFEST).write_bytes(raw)
     calls = counted_validator(monkeypatch)
     assert c._content_meta_from_serialized(raw) == expected
-    c.load_content(tmp_path)
-    c.load_content(tmp_path)
-    handler = SimpleNamespace(directory=tmp_path, server=SimpleNamespace())
-    assert _status_content_identity(handler)['version_id'] == value['version_id']
+    assert c.load_content(tmp_path)['version_id'] == value['version_id']
     c.load_content(tmp_path)
     assert len(calls) == 1
 
@@ -170,13 +165,11 @@ def test_unchanged_receipt_still_reads_and_hashes_actual_bytes_each_time(tmp_pat
     assert reads == [path, path] and hashes == [raw, raw] and len(calls) == 1
 
 
-def test_both_notifier_reads_status_miss_and_export_share_one_predicate(tmp_path, monkeypatch):
+def test_repeated_reads_and_export_share_one_predicate(tmp_path, monkeypatch):
     (tmp_path / MANIFEST).write_bytes(encode(manifest()))
     calls = counted_validator(monkeypatch)
     first = c.load_content(tmp_path)
     second = c.load_content(tmp_path)
-    handler = SimpleNamespace(directory=tmp_path, server=SimpleNamespace())
-    assert _status_content_identity(handler) == {'entry': 'main.tex', 'version_id': 'a' * 64}
     exported = c.load_content(tmp_path)
     assert exported == first == second and len(calls) == 1
     assert exported['units'] is not first['units'] and first['units'] is not second['units']
@@ -278,22 +271,21 @@ def test_direct_validator_and_mutable_producer_meta_never_consult_receipts(monke
     assert len(calls) == 3
 
 
-def test_namespace_schema_and_validator_identity_invalidate_receipt_and_status(tmp_path, monkeypatch):
+def test_namespace_schema_and_validator_identity_invalidate_receipt(tmp_path, monkeypatch):
     raw = encode(manifest())
     (tmp_path / MANIFEST).write_bytes(raw)
-    handler = SimpleNamespace(directory=tmp_path, server=SimpleNamespace())
     c.decode_validated_content(raw)
-    _status_content_identity(handler)
+    c.load_content(tmp_path)
     def reject(value):
         raise AnnotationError('replacement validator')
     with monkeypatch.context() as patch:
         patch.setattr(c, 'validate_content', reject)
         with pytest.raises(AnnotationError, match='replacement validator'): c.load_content(tmp_path)
-        with pytest.raises(AnnotationError, match='replacement validator'): _status_content_identity(handler)
+        with pytest.raises(AnnotationError, match='replacement validator'): c.load_content(tmp_path)
     with monkeypatch.context() as patch:
         patch.setattr(c, 'SCHEMA_VERSION', 'different-schema')
         with pytest.raises(AnnotationError): c.decode_validated_content(raw)
-        with pytest.raises(AnnotationError): _status_content_identity(handler)
+        with pytest.raises(AnnotationError): c.load_content(tmp_path)
 
 
 def test_namespace_change_during_admission_cannot_receipt_the_wrong_predicate(monkeypatch):
@@ -332,7 +324,7 @@ def test_namespace_source_location_predicate_replacement_requires_revalidation(m
     with pytest.raises(AnnotationError): c.decode_validated_content(raw)
 
 
-def test_repairing_validator_never_receipts_unvalidated_raw_or_status_identity(tmp_path, monkeypatch):
+def test_repairing_validator_never_receipts_unvalidated_raw(tmp_path, monkeypatch):
     value = manifest()
     del value['units'][0]['selector']
     raw = encode(value)
@@ -346,43 +338,39 @@ def test_repairing_validator_never_receipts_unvalidated_raw_or_status_identity(t
     for _ in range(2):
         assert 'latex-review-annotation-version' in c._content_meta_from_serialized(raw)
         assert c.decode_validated_content(raw)['units'][0]['selector'] == '#repaired'
-    handler = SimpleNamespace(directory=tmp_path, server=SimpleNamespace())
     for _ in range(2):
-        assert _status_content_identity(handler)['entry'] == 'main.tex'
+        assert c.load_content(tmp_path)['entry'] == 'main.tex'
     assert len(calls) == 6 and not c._VALIDATION_RECEIPTS
-    assert not hasattr(handler.server, '_checks_status_identity')
 
 
 @pytest.mark.parametrize('helper', ['_text', '_integer', '_slice', 'utf16_length'])
-def test_inplace_helper_code_change_invalidates_global_and_status_receipts(helper, tmp_path, monkeypatch):
+def test_inplace_helper_code_change_invalidates_receipts(helper, tmp_path, monkeypatch):
     raw = encode(manifest())
     (tmp_path / MANIFEST).write_bytes(raw)
-    handler = SimpleNamespace(directory=tmp_path, server=SimpleNamespace())
     c.decode_validated_content(raw)
-    _status_content_identity(handler)
+    c.load_content(tmp_path)
     def replaced(*args, **kwargs):
         raise ValueError('helper-code')
     monkeypatch.setattr(getattr(c, helper), '__code__', replaced.__code__)
     with pytest.raises(ValueError, match='helper-code'): c.decode_validated_content(raw)
-    with pytest.raises(ValueError, match='helper-code'): _status_content_identity(handler)
+    with pytest.raises(ValueError, match='helper-code'): c.load_content(tmp_path)
 
 
 def test_inplace_source_location_code_and_constructor_defaults_invalidate_receipts(tmp_path, monkeypatch):
     raw = encode(manifest())
     (tmp_path / MANIFEST).write_bytes(raw)
-    handler = SimpleNamespace(directory=tmp_path, server=SimpleNamespace())
     c.decode_validated_content(raw)
-    _status_content_identity(handler)
+    c.load_content(tmp_path)
     def replaced(*args, **kwargs):
         raise ValueError('post-init-code')
     with monkeypatch.context() as patch:
         patch.setattr(contract.SourceLocation.__post_init__, '__code__', replaced.__code__)
         with pytest.raises(AnnotationError): c.decode_validated_content(raw)
-        with pytest.raises(AnnotationError): _status_content_identity(handler)
+        with pytest.raises(AnnotationError): c.load_content(tmp_path)
     with monkeypatch.context() as patch:
         patch.setattr(contract.SourceLocation.__init__, '__defaults__', (None, None, -1.0, None))
         with pytest.raises(AnnotationError): c.decode_validated_content(raw)
-        with pytest.raises(AnnotationError): _status_content_identity(handler)
+        with pytest.raises(AnnotationError): c.load_content(tmp_path)
 
 
 def test_noncanonical_source_predicate_repairs_always_run_without_receipt(monkeypatch):
@@ -413,16 +401,15 @@ def test_nonstandard_raw_types_are_freshly_validated_without_receipts(monkeypatc
 def test_self_restoring_decoder_cannot_claim_an_existing_canonical_receipt(tmp_path, monkeypatch):
     raw = encode(manifest())
     (tmp_path / MANIFEST).write_bytes(raw)
-    handler = SimpleNamespace(directory=tmp_path, server=SimpleNamespace())
     c.decode_validated_content(raw)
-    _status_content_identity(handler)
+    c.load_content(tmp_path)
     original = json.loads
     def self_restoring(text):
         value = original(text)
         del value['units'][0]['selector']
         json.loads = original
         return value
-    for read in (lambda: c.decode_validated_content(raw), lambda: _status_content_identity(handler)):
+    for read in (lambda: c.decode_validated_content(raw), lambda: c.load_content(tmp_path)):
         monkeypatch.setattr(json, 'loads', self_restoring)
         with pytest.raises(AnnotationError): read()
         assert json.loads is original
@@ -440,35 +427,31 @@ def test_nonstandard_decoder_cannot_reuse_a_byte_receipt(monkeypatch):
     with pytest.raises(AnnotationError): c.decode_validated_content(raw)
 
 
-def test_nonempty_decoder_memo_disables_warm_same_handler_hits_and_stores(tmp_path, monkeypatch):
+def test_nonempty_decoder_memo_disables_warm_receipt_hits(tmp_path, monkeypatch):
     raw = encode(manifest())
     (tmp_path / MANIFEST).write_bytes(raw)
-    handler = SimpleNamespace(directory=tmp_path, server=SimpleNamespace())
-    assert _status_content_identity(handler)['entry'] == 'main.tex'
-    warmed = handler.server._checks_status_identity
+    assert c.load_content(tmp_path)['entry'] == 'main.tex'
     calls = counted_validator(monkeypatch)
     with monkeypatch.context() as patch:
         patch.setitem(json._default_decoder.memo, 'nonstandard-policy', True)
-        assert _status_content_identity(handler)['entry'] == 'main.tex'
-        assert _status_content_identity(handler)['entry'] == 'main.tex'
+        assert c.load_content(tmp_path)['entry'] == 'main.tex'
+        assert c.load_content(tmp_path)['entry'] == 'main.tex'
         assert len(calls) == 2
-        assert handler.server._checks_status_identity is warmed
-    assert _status_content_identity(handler)['entry'] == 'main.tex'
+    assert c.load_content(tmp_path)['entry'] == 'main.tex'
     assert len(calls) == 2
 
 
 def test_decoder_keyword_policy_change_cannot_reuse_canonical_receipt(tmp_path, monkeypatch):
     raw = encode(manifest())
     (tmp_path / MANIFEST).write_bytes(raw)
-    handler = SimpleNamespace(directory=tmp_path, server=SimpleNamespace())
     c.decode_validated_content(raw)
-    _status_content_identity(handler)
+    c.load_content(tmp_path)
     def remove_selector(value):
         value.pop('selector', None)
         return value
     monkeypatch.setitem(json.loads.__kwdefaults__, 'object_hook', remove_selector)
     with pytest.raises(AnnotationError): c.decode_validated_content(raw)
-    with pytest.raises(AnnotationError): _status_content_identity(handler)
+    with pytest.raises(AnnotationError): c.load_content(tmp_path)
 
 
 def test_nonstandard_nonstrict_decoder_does_not_share_different_newline_trees(monkeypatch):

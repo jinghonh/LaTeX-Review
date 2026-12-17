@@ -203,9 +203,6 @@ def main():
                 if os.environ.get('LATEX_REVIEW_SKIP_CLI_SMOKE') != '1':
                     for name, options in (
                         ('latex-review', ['--help']), ('latex-review', ['--version']),
-                        ('latex-review-check', ['--help']),
-                        ('latex-review-check', ['query', '--help']),
-                        ('latex-review-check', ['semantic', 'export', '--help']),
                     ):
                         command = [str(Path(sys.executable).with_name(name)), *options]
                         smoke_started = time.perf_counter()

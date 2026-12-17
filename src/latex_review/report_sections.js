@@ -10,32 +10,6 @@
   const entries = [], byNode = new Map();
   const pairs = new Map(window.reviewNodePairs || []);
   let explicitJump = null;
-  // The fixed workspace strip changes the toolbar's sticky inset. Reserve its
-  // actual wrapped height for headings too, without changing compare scrollers.
-  function reserveHeadingInset() {
-    const root = document.getElementById('review-workspace');
-    const toolbar = document.querySelector('.report-controls');
-    const navigation = root?.querySelector(':scope > [role="tablist"]');
-    if (!root || !toolbar || !navigation) return;
-    function headingInset() {
-      const style = getComputedStyle(toolbar);
-      const original = Math.ceil(navigation.getBoundingClientRect().height) + 160;
-      const bottom = style.position === 'sticky' ? toolbar.offsetHeight + (parseFloat(style.top) || 0) + 16 : 0;
-      const inset = Math.ceil(Math.max(original, bottom)) + 'px';
-      if (root.style.getPropertyValue('--workspace-heading-inset') !== inset)
-        root.style.setProperty('--workspace-heading-inset', inset);
-    }
-    headingInset();
-    if (typeof ResizeObserver !== 'undefined') {
-      const observer = new ResizeObserver(headingInset);
-      observer.observe(toolbar); observer.observe(navigation);
-    }
-    window.addEventListener('resize', headingInset, {passive: true});
-  }
-  // Workspace wrapping starts at DOMContentLoaded; do not measure before it exists.
-  if (document.readyState === 'loading')
-    document.addEventListener('DOMContentLoaded', () => requestAnimationFrame(reserveHeadingInset), {once: true});
-  else requestAnimationFrame(reserveHeadingInset);
   function add(node, old) {
     const entry = {node, old, children: [], changes: new Set()};
     entries.push(entry);

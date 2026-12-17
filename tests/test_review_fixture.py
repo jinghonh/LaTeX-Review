@@ -1,4 +1,4 @@
-"""Synthetic fixture invariants independent of the new writing-check implementation."""
+"""Source mapping, reference diagnostics and read-only multi-entry projects."""
 from pathlib import Path
 import shutil
 import tomllib
@@ -9,7 +9,7 @@ from latex_review.structure import parse_project
 from latex_review.rules import check_rules
 from latex_review.project_profile import validate
 
-FIXTURE = Path(__file__).parent / 'fixtures/writing_checks'
+FIXTURE = Path(__file__).parent / 'fixtures/review_paper'
 
 
 def source(tmp_path):

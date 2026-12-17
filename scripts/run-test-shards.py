@@ -27,29 +27,23 @@ PURE_FILES = frozenset({
     'test_advanced_diff.py', 'test_annotation_batch.py', 'test_annotation_batch_cli.py',
     'test_annotation_cli.py', 'test_annotation_delivery.py', 'test_annotation_efficiency.py',
     'test_annotation_jobs.py', 'test_annotation_sources.py', 'test_annotation_suggestions.py',
-    'test_check_acceptance_edges.py', 'test_check_cli.py', 'test_check_compiled_projection.py',
-    'test_check_configuration.py', 'test_check_diagnostics.py', 'test_check_document_units.py',
-    'test_check_knowledge_rules.py', 'test_check_rules.py', 'test_check_snapshot.py',
-    'test_check_snapshot_identity.py', 'test_check_status_identity.py', 'test_check_store.py',
-    'test_check_workspace.py', 'test_comparison.py', 'test_contract.py', 'test_delivery.py',
+    'test_comparison.py', 'test_contract.py', 'test_delivery.py',
     'test_incremental_upload.py', 'test_issue40.py', 'test_issue41.py', 'test_issue43.py',
     'test_preview_literal.py', 'test_preview_numbering.py', 'test_preview_parser.py',
     'test_preview_whitespace.py', 'test_project_profile.py', 'test_report_directory.py',
     'test_report_discovery.py', 'test_report_rebuild.py', 'test_report_storage.py',
-    'test_rule_mask_scanning.py', 'test_saved_benchmark_edits.py',
-    'test_saved_check_notifier.py', 'test_sentence_memo.py', 'test_skill_links.py',
+    'test_rule_mask_scanning.py',
+    'test_sentence_memo.py', 'test_skill_links.py',
     'test_source_map_binary.py', 'test_structure_preview.py', 'test_test_runtime_tools.py',
     'test_text_scanner_fastpaths.py', 'test_translation_import_paths.py',
     'test_translation_manifest.py', 'test_translation_plain_fastpath.py', 'test_upload.py',
-    'test_version_storage.py', 'test_web_login.py', 'test_writing_fixture_baseline.py',
+    'test_version_storage.py', 'test_web_login.py', 'test_review_fixture.py',
 })
 
 
 def command_smoke():
     return (
         ('latex-review', ['--help']), ('latex-review', ['--version']),
-        ('latex-review-check', ['--help']), ('latex-review-check', ['query', '--help']),
-        ('latex-review-check', ['semantic', 'export', '--help']),
     )
 
 

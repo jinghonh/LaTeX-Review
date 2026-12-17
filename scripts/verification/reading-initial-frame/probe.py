@@ -37,7 +37,7 @@ def main():
         'phase': args.phase,
         'head': subprocess.check_output(['git', '-C', str(ROOT), 'rev-parse', 'HEAD'], text=True).strip(),
         'asset_sha256': {name: hashlib.sha256((ROOT / 'src/latex_review' / name).read_bytes()).hexdigest()
-                         for name in ('reading_position.js', 'report.css', 'review_workspace.js', 'report_sections.js')},
+                         for name in ('reading_position.js', 'report.css', 'report_sections.js')},
         'observations': [], 'pageerrors': [], 'screenshot': image.name,
     }
     init = Path(__file__).with_name('fifo-delay.js').read_text()

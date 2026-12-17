@@ -6,7 +6,6 @@ on:
   workflow_dispatch:
 
 # One baseline and one changed run execute sequentially on the SAME runner.
-# This workflow only runs functional tests, never saved-current benchmarks.
 jobs:
   compare:
     strategy:
@@ -17,7 +16,6 @@ jobs:
     timeout-minutes: 60
     env:
       LATEX_REVIEW_REQUIRE_BROWSER: '1'
-      LATEX_REVIEW_FUNCTIONAL_ONLY: '1'
       LATEX_REVIEW_TEST_SHARDS: 'auto'
     steps:
       - uses: actions/checkout@v4

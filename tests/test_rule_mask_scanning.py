@@ -30,27 +30,3 @@ def test_rule_mask_event_scan_matches_character_scan(monkeypatch):
         original = rules._rule_mask(text)
         monkeypatch.setattr(rules, '_MASK_EVENT', event)
         assert rules._rule_mask(text) == original
-
-
-def test_prose_view_event_scan_matches_character_scan(tmp_path, monkeypatch):
-    from latex_review.checks import knowledge_rules
-    from latex_review.checks.document import build_check_document
-    from latex_review.checks.snapshot import capture_snapshot
-
-    text = ('\\documentclass{article}\n\\begin{document}\n'
-            'Unicode 中文 prose. \\textbf{Bold words} \\ref{x} \\label{x}\r\n\r\n'
-            'Inline $x+y$ then \\(z\\) and escaped \\$ text. % hidden $q$\r\n'
-            '\\begin{equation}a=b\\end{equation}\n'
-            '\\verb|$raw$| and \\url{https://example.com/$x$}\n'
-            '\\end{document}\n')
-    (tmp_path / 'main.tex').write_bytes(text.encode())
-    document = build_check_document(capture_snapshot('main.tex', root=tmp_path))
-    optimized = knowledge_rules._view(document)
-
-    class CharacterScan:
-        @staticmethod
-        def search(text, index, end):
-            return SimpleNamespace(start=lambda: index) if index < end else None
-
-    monkeypatch.setattr(knowledge_rules, '_PROSE_EVENT', CharacterScan())
-    assert knowledge_rules._view(document) == optimized
