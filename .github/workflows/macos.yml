@@ -39,7 +39,7 @@ jobs:
           output="${RUNNER_TEMP:?}/writing-check-saved"
           mkdir -p "$output"
           for edit in comment prose; do
-            python Docs/design/writing-check/evidence/benchmark_saved_checks.py \
+            python scripts/benchmarks/benchmark_saved_checks.py \
               --files 40 --paragraphs 5000 --saves 10 --edit-kind "$edit" \
               --poll-seconds 0.5 --settle-timeout 90 \
               --concurrent-workload 'No concurrent test or benchmark processes intentionally launched on this runner; other workflow jobs use separate runners.' \

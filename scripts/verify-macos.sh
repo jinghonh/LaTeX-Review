@@ -13,7 +13,7 @@ if [ "${LATEX_REVIEW_FUNCTIONAL_ONLY:-0}" = "1" ]; then
 fi
 # Synthetic core timing only; no provider, TeX compilation, or private paper.
 performance_json=$(mktemp "${TMPDIR:-/tmp}/latex-review-check-performance.XXXXXX")
-python3 Docs/design/writing-check/evidence/benchmark_checks.py --output "$performance_json"
+python3 scripts/benchmarks/benchmark_checks.py --output "$performance_json"
 python3 - "$performance_json" <<'PY'
 import json
 import sys

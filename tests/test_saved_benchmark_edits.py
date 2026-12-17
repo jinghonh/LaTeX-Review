@@ -8,7 +8,7 @@ import tempfile
 import pytest
 
 
-path = Path(__file__).resolve().parents[1] / 'Docs/design/writing-check/evidence/benchmark_saved_checks.py'
+path = Path(__file__).resolve().parents[1] / 'scripts/benchmarks/benchmark_saved_checks.py'
 spec = importlib.util.spec_from_file_location('saved_benchmark', path)
 benchmark = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(benchmark)

@@ -66,7 +66,7 @@ _避免使用_：把仅有一个入口页面的报告目录称为单文件报告
 
 **知识候选**：本地确定性启发式从可靠原文提出的概念、术语、缩写或符号。知识候选只保存在运行状态和审计索引中；作者确认后才可以写入知识 JSON。
 
-实现边界与待完成验收见[写作检查规格](Docs/design/writing-check/spec.md)、[实现计划](Docs/design/writing-check/plan.md)和[验收记录](Docs/design/writing-check/acceptance.md)；用法见[写作检查](Docs/writing-check.md)。
+实现边界与待完成验收见[写作检查规格](docs/design/writing-check/spec.md)、[实现计划](docs/design/writing-check/plan.md)和[验收记录](docs/archive/writing-check/acceptance.md)；用法见[写作检查](docs/guides/writing-check.md)。
 
 ## 本地阅读服务
 
