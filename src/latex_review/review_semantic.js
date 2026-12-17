@@ -81,13 +81,13 @@
       load.disabled = busy || pending();
       form.append(load);
       if (selectionMode === 'selected') {
-        form.append(el('p', `已选 ${selectedUnits.size} 个片段（最多 512）；当前页 ${units.length} / 总计 ${unitTotal}。需先运行当前检查加载可靠证据；换页保留选择。`));
+        form.append(el('p', `已选 ${selectedUnits.size} 个片段；当前页 ${units.length} / 总计 ${unitTotal}。请求受单次大小限制；需先运行当前检查加载可靠证据；换页保留选择。`));
         for (const unit of units) {
           const label = el('label'), checkbox = el('input', undefined, {type: 'checkbox', 'aria-label': `选择片段 ${unit.index}`});
           checkbox.checked = selectedUnits.has(unit.index);
           checkbox.disabled = !unit.evidence?.length || unit.evidence.some(e => e.reliability !== 'exact');
           checkbox.addEventListener('change', () => {
-            if (checkbox.checked && selectedUnits.size >= 512) { checkbox.checked = false; return; }
+            if (checkbox.checked && selectedUnits.size >= unitTotal) { checkbox.checked = false; return; }
             if (checkbox.checked) selectedUnits.add(unit.index); else selectedUnits.delete(unit.index);
             const counter = host.querySelector('[data-semantic-selected]'); if (counter) counter.textContent = `当前已选 ${selectedUnits.size} 个片段`;
           });

@@ -267,6 +267,23 @@ def test_request_task_knowledge_and_selection_errors(host):
         build_request(document, {**current, "content_id": "other"}, "name_mapping")
 
 
+def test_request_accepts_more_than_512_evidence_units(host):
+    document, current, _ = host
+    from copy import deepcopy
+
+    unit = deepcopy(document.units[0])
+    units = []
+    for index in range(513):
+        copy = deepcopy(unit)
+        copy["node_id"] = f"node-{index}"
+        copy["reading_order"] = index
+        units.append(copy)
+    document.__dict__["units"] = units
+
+    request = build_request(document, current, "concept_definition", request_id="large-scope")
+    assert len(request.payload["evidence_units"]) == 513
+
+
 @pytest.fixture
 def caller_factory(monkeypatch):
     # A deliberately fake test key, never discovered or copied from the environment.

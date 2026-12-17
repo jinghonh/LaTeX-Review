@@ -190,7 +190,7 @@ class SemanticService:
         if task not in TASK_KINDS or mode not in {'export', 'call'}:
             _fail('semantic_task', '请选择有限任务和 export/call 模式')
         indexes = body.get('unit_indexes')
-        if indexes is not None and (not isinstance(indexes, list) or len(indexes) > 512 or any(type(i) is not int or i < 0 for i in indexes)):
+        if indexes is not None and (not isinstance(indexes, list) or any(type(i) is not int or i < 0 for i in indexes)):
             _fail('unit_selection', '片段选择无效或超限')
         selection_input_id = body.get('input_id')
         if indexes is not None and (not indexes or not isinstance(selection_input_id, str) or len(selection_input_id) != 64):
