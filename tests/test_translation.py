@@ -171,13 +171,14 @@ def test_configuration_validation_and_cache_invalidation(tmp_path, translation_r
     path.write_text('[translation]\nbase_url="https://example.com/v1"\nmodel="custom"\n'
                     '[translation.glossary]\noperator="算子"\n')
     config = TranslationConfig.from_mapping(_config(path, True)["translation"])
-    assert config.concurrency == 8 and config.timeout == 60 and config.max_retries == 2
+    assert config.concurrency == 128 and config.timeout == 60 and config.max_retries == 2
     unit = translation_report[1][0]
     key = cache_key(unit, config)
     assert key == cache_key(unit, replace(config, concurrency=4, timeout=30))
     assert key != cache_key(unit, replace(config, model="other"))
     assert key != cache_key(unit, replace(config, glossary={"operator": "运算子"}))
-    for value in ({"concurrency": True}, {"timeout": 0}, {"api_key": "secret"},
+    assert TranslationConfig.from_mapping({**_config(path, True)["translation"], "concurrency": 128}).concurrency == 128
+    for value in ({"concurrency": True}, {"concurrency": 129}, {"timeout": 0}, {"api_key": "secret"},
                   {"base_url": "https://user:password@example.com"}, {"glossary": {"a": 1}}):
         with pytest.raises(ValueError):
             TranslationConfig.from_mapping({"base_url": config.base_url, "model": config.model, **value})

@@ -230,3 +230,98 @@ def test_valid_atomic_reordering_does_not_retry(config, monkeypatch):
         '先考虑 [[LR_1]]。再考虑 [[LR_0]]。']
     assert len(requests) == 1
     assert records[0]['outcome'] == 'success'
+
+
+def bulk_units():
+    units = [unit(chr(65 + i)) for i in range(9)]
+    for item in units:
+        item["sentences"][0]["text"] += " " + item["id"]
+    return units
+
+
+def compact_response(data):
+    groups = json.loads(data["messages"][1]["content"])
+    rows = [[s["id"], "中文 [[LR_0]] 和 [[LR_1]]。"] for group in groups for s in group]
+    return {"choices": [{"message": {"content": json.dumps(rows)}}]}
+
+
+def test_bulk_retries_only_invalid_unit_and_restores_cache(config, monkeypatch, tmp_path):
+    def partial(data):
+        value = compact_response(data)
+        message = value["choices"][0]["message"]
+        rows = json.loads(message["content"])
+        assert [r[0] for r in rows] == [1, 2, 3, 4]
+        rows[1][1] = "缺少占位符"
+        message["content"] = json.dumps(rows)
+        return value
+
+    requests = provider(monkeypatch, [partial, response(), compact_response, compact_response])
+    units = bulk_units()
+    manager = TranslationManager(units, replace(config, concurrency=1, max_retries=1), tmp_path)
+    try:
+        manager.submit(list(manager.units))
+        wait_for_results(manager, 9)
+        assert len(requests) == 4
+        retry = json.loads(requests[1]["messages"][1]["content"])
+        assert len(retry["sentences"]) == 1 and retry["sentences"][0]["text"].endswith(" B")
+        assert "占位符" in retry["validation_feedback"]
+        assert manager.snapshot()["usage"]["retries"] == 1
+    finally:
+        manager.close()
+    restored = TranslationManager(units, config, tmp_path)
+    try:
+        restored.submit(list(restored.units))
+        assert len(restored.snapshot()["results"]) == 9 and not restored.jobs
+    finally:
+        restored.close()
+
+
+def test_bulk_queue_priority_and_cancel(config, monkeypatch, tmp_path):
+    started, release = Event(), Event()
+
+    def delayed(data):
+        started.set()
+        assert release.wait(5)
+        return compact_response(data)
+
+    requests = provider(monkeypatch, [delayed, delayed, compact_response])
+    manager = TranslationManager(bulk_units(), replace(config, concurrency=1), tmp_path)
+    try:
+        manager.submit(list(manager.units))
+        assert started.wait(3)
+        manager.submit(["I"])
+        assert manager.queue[0][0][0]["id"] == "I"
+        manager.cancel()
+        release.set()
+        wait_for_results(manager, 4)
+        assert len(requests) == 1
+        assert sum(v["state"] == "cancelled" for v in manager.states.values()) == 5
+    finally:
+        release.set()
+        manager.close()
+
+
+def test_bulk_limits_and_isolation():
+    units = bulk_units()
+    units[1]["side"] = "old"
+    units[2]["sentences"][0]["text"] *= 120
+    groups = translation_module._batches(units)
+    assert all(len(group) <= 4 and len({u["side"] for u in group}) == 1 for group in groups)
+    assert groups[0] == [units[2]]
+    rows = [[1, "甲 [[LR_0]] 和 [[LR_1]]。"], [1, "重复"], [3, "丙 [[LR_0]] 和 [[LR_1]]。"]]
+    results = translation_module._compact_results(units[:3], rows)
+    assert all(isinstance(r, TranslationError) for r in results[:2])
+    assert results[2] == [rows[2][1]]
+
+
+def test_rate_limit_reduces_and_restores_dispatch(config, tmp_path):
+    manager = TranslationManager([], replace(config, concurrency=4), tmp_path)
+    try:
+        record = dict(translation_module._usage_counts(None), attempt=1)
+        manager._record_attempt("id", "key", dict(record, http_status=429, outcome="http_error"))
+        assert manager.limit == 2
+        for _ in range(5):
+            manager._record_attempt("id", "key", dict(record, http_status=None, outcome="success"))
+        assert manager.limit == 4
+    finally:
+        manager.close()

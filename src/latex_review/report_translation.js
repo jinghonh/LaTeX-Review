@@ -189,13 +189,14 @@
     document.querySelectorAll('[data-translate-change]').forEach(button => {
       if (readonly) { button.hidden = true; button.disabled = true; return; }
       const selected = units.filter(unit => unit.change_id === button.dataset.translateChange);
-      const pending = selected.some(unit => ['running', 'pending'].includes((states[unit.id] || {}).state));
+      const running = selected.some(unit => states[unit.id]?.state === 'running');
+      const queued = selected.some(unit => states[unit.id]?.state === 'pending');
       const complete = selected.length > 0 && selected.every(unit => results[unit.id]);
       const incomplete = selected.some(unit => liveCells.get(unit.id)?.incomplete);
       const blocked = selected.every(unit => unit.error);
-      button.disabled = pending || blocked || (!available && !complete);
+      button.disabled = running || blocked || (!available && !complete);
       button.hidden = complete && !incomplete;
-      button.textContent = blocked ? '此段无法翻译' : pending ? '正在翻译…' : incomplete ? '重试翻译' : '翻译此处';
+      button.textContent = blocked ? '此段无法翻译' : running ? '正在翻译…' : queued ? '优先翻译' : incomplete ? '重试翻译' : '翻译此处';
       const text = button.parentElement.querySelector('.translation-item-status');
       if (text) text.textContent = selected.map(unit => {
         const state = states[unit.id] || (results[unit.id] ? {state: 'ready'} : {});

@@ -340,3 +340,29 @@ def test_live_incomplete_alignment_retry_preserves_translation(tmp_path, provide
         server.shutdown()
         server.server_close()
         thread.join()
+
+
+def test_queued_translation_can_be_prioritized(tmp_path, provider, isolated_browser):
+    _, output, _ = paper(tmp_path)
+    config, calls, _, gate = provider
+    gate.clear()
+    with create_server(output, translation_config=replace(config, concurrency=1)) as server:
+        Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            page = isolated_browser.new_page()
+            page.route('https://**', lambda route: route.abort())
+            page.goto(f'http://127.0.0.1:{server.server_port}/report.html')
+            page.locator('#close-sections').click()
+            page.locator('#translate-all').click()
+            paragraph = page.locator('.node-paragraph').filter(has_text='Editable content.')
+            priority = paragraph.get_by_role('button', name='优先翻译')
+            priority.wait_for(timeout=3000)
+            with page.expect_response(lambda r: r.url.endswith('/translation/start')):
+                priority.click()
+            gate.set()
+            _wait(lambda: len(calls) >= 2)
+            assert 'Editable content.' in calls[1]['body']['messages'][1]['content']
+            paragraph.locator('.translation-block').wait_for(state='visible')
+        finally:
+            gate.set()
+            server.shutdown()
