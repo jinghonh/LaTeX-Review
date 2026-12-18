@@ -193,7 +193,7 @@ def publication_html(directory: Path, translation_config: dict | None = None, *,
         html = embed_annotations(html, json.loads(manifest.read_text(encoding="utf-8")), directory, include_assets=include_assets, compressed=compressed_annotations)
     warnings = list(warnings)
     if translation_config is not None:
-        from .translation import TranslationConfig, cache_key, read_cached_translations, rendered_result, validate_manifest
+        from .translation import TranslationConfig, cache_key, rendered_result, validate_manifest
         config = TranslationConfig.from_mapping(translation_config)
         results = {}
         manifest = directory / "translation-units.json"
@@ -201,7 +201,8 @@ def publication_html(directory: Path, translation_config: dict | None = None, *,
             if manifest.is_symlink():
                 raise ValueError("翻译清单不可为符号链接")
             units = validate_manifest(json.loads(manifest.read_text(encoding="utf-8")))
-            cached, warnings = read_cached_translations(units, config, directory.parent / "translation-cache")
+            from .terminology import report_cache
+            cached, warnings = report_cache(directory, units, config, directory.parent / "translation-cache")
             results = {unit["id"]: rendered_result(unit, cached[cache_key(unit, config)])
                        for unit in units if not unit.get("error") and cache_key(unit, config) in cached}
         except (OSError, ValueError, KeyError, TypeError):

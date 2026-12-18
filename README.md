@@ -47,34 +47,38 @@ latex-review-local stop
 入口默认地址为 `http://127.0.0.1:8765/`。收藏 CLI 输出的稳定论文链接。
 报告在固定入口页面内显示，地址栏保持入口端口；工作进程替换后页面自动加载当前报告。
 `--wait` 附着状态；Ctrl+C 只断开客户端。显式 `stop` 停止入口及受管服务。
-升级前须手动停止旧版预览；新入口不接管未知进程。详见[持续预览与迁移](Docs/live-preview.md)。
+升级前须手动停止旧版预览；新入口不接管未知进程。详见[持续预览与迁移](docs/guides/live-preview.md)。
 
 项目配置使用 `.latex-review.toml`；命令行选项优先。更多选项见 `latex-review --help`。
 
 ## 功能与文档
 
+[文档索引](docs/README.md)涵盖使用指南、接口、开发、设计和历史验收记录。
+
 | 需求 | 文档 |
 | --- | --- |
-| 论文工作台、故障诊断与只读报告历史 | [本地论文工作台](Docs/local-workbench.md) |
-| 安装、比较来源与配置 | [使用指南](Docs/user-guide.md) |
-| 多入口与只读论文项目 | [外部项目配置](Docs/multi-entry-projects.md) |
-| 当前论文持续预览与迁移 | [持续预览](Docs/live-preview.md) |
-| 打开已有报告 | [报告预览](Docs/report-preview.md) |
-| 中文翻译、术语表与译文导出 | [翻译指南](Docs/translation.md) |
-| 阅读与添加批注 | [批注指南](Docs/report-annotations-user-guide.md) |
-| 编译 PDF 与页面对比 | [编译与渲染](Docs/compiled-rendering.md) |
-| 发布到私有服务器 | [报告发布](Docs/report-upload.md) |
-| 智能体查询与验收 | [智能体接口](Docs/agent-tools.md) |
-| 接入 GitHub Actions | [工作流配置](Docs/github-actions.md) |
+| 对比两版论文的引用、标签和公式编号 | [论文规则诊断](docs/reference/paper-rules.md) |
+| 论文工作台、故障诊断与只读报告历史 | [本地论文工作台](docs/guides/local-workbench.md) |
+| 安装、比较来源与配置 | [使用指南](docs/guides/user-guide.md) |
+| 多入口与只读论文项目 | [外部项目配置](docs/guides/multi-entry-projects.md) |
+| 当前论文持续预览与迁移 | [持续预览](docs/guides/live-preview.md) |
+| 打开已有报告 | [报告预览](docs/guides/report-preview.md) |
+| 中文翻译、术语表与译文导出 | [翻译指南](docs/guides/translation.md) |
+| 阅读与添加批注 | [批注指南](docs/guides/report-annotations-user-guide.md) |
+| 编译 PDF 与页面对比 | [编译与渲染](docs/guides/compiled-rendering.md) |
+| 发布到私有服务器 | [报告发布](docs/guides/report-upload.md) |
+| 智能体查询与验收 | [智能体接口](docs/reference/agent-tools.md) |
+| 接入 GitHub Actions | [工作流配置](docs/guides/github-actions.md) |
 
-翻译需要配置 LLM 接口和环境变量密钥，由用户手动触发。
+翻译由用户手动触发。macOS 本地预览可在“翻译设置”中配置接口和钥匙串密钥，也可使用配置文件和环境变量。
 PDF 编译通过 `--compile` 启用，需要安装 `latexmk` 和 TeX。
 
 ## 开发
 
 ```sh
 python -m pip install '.[test]'
-./scripts/verify-macos.sh
+python -m playwright install chromium
+LATEX_REVIEW_REQUIRE_BROWSER=1 ./scripts/verify-macos.sh
 ```
 
-接口定义见[公共数据契约](Docs/data-contract.md)。
+接口定义见[公共数据契约](docs/reference/data-contract.md)。

@@ -16,6 +16,20 @@ def open_tools(page, report):
     page.locator('#reader-tools > summary').click()
 
 
+def test_backup_controls_fit_between_both_sidebars(sentence_report, browser_page):
+    page = browser_page
+    page.set_viewport_size({'width': 1100, 'height': 900})
+    open_tools(page, sentence_report)
+    expect(page.locator('#sections-side')).to_be_visible()
+    page.locator('.annotation-overview > summary').click()
+    page.wait_for_function("document.body.classList.contains('annotation-panel-open')")
+    expect(page.locator('#review-import')).to_be_visible()
+    assert page.locator('.reader-grid').evaluate('grid => grid.scrollWidth <= grid.clientWidth')
+    assert page.locator('#review-import').evaluate("""input =>
+        input.getBoundingClientRect().right <= document.querySelector('.annotation-overview').getBoundingClientRect().left
+    """)
+
+
 def test_review_restore_and_backup(sentence_report, browser_page, tmp_path):
     page = browser_page
     errors = []

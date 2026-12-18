@@ -134,12 +134,12 @@
         const cell = liveCells.get(result.id);
         const originalIds = Array.from(cell.original.querySelectorAll('.review-sentence')).map(sentence => sentence.id);
         const translatedIds = result.sentences.map(sentence => result.side + '-' + result.node_id + '-sentence-' + sentence.number);
-        const incomplete = originalIds.length !== translatedIds.length || new Set(translatedIds).size !== translatedIds.length ||
-          translatedIds.some(id => !originalIds.includes(id));
+        const incomplete = originalIds.length > 0 && (originalIds.length !== translatedIds.length || new Set(translatedIds).size !== translatedIds.length ||
+          translatedIds.some(id => !originalIds.includes(id)));
         cell.incomplete = incomplete;
         block.querySelectorAll('.translated-sentence').forEach(sentence => {
           const id = sentence.dataset.originalSentence;
-          if (!originalIds.includes(id) || translatedIds.filter(value => value === id).length !== 1) sentence.dataset.unmatched = 'true';
+          if (originalIds.length > 0 && (!originalIds.includes(id) || translatedIds.filter(value => value === id).length !== 1)) sentence.dataset.unmatched = 'true';
         });
       }
       function insert(container, translation) {
@@ -189,13 +189,14 @@
     document.querySelectorAll('[data-translate-change]').forEach(button => {
       if (readonly) { button.hidden = true; button.disabled = true; return; }
       const selected = units.filter(unit => unit.change_id === button.dataset.translateChange);
-      const pending = selected.some(unit => ['running', 'pending'].includes((states[unit.id] || {}).state));
+      const running = selected.some(unit => states[unit.id]?.state === 'running');
+      const queued = selected.some(unit => states[unit.id]?.state === 'pending');
       const complete = selected.length > 0 && selected.every(unit => results[unit.id]);
       const incomplete = selected.some(unit => liveCells.get(unit.id)?.incomplete);
       const blocked = selected.every(unit => unit.error);
-      button.disabled = pending || blocked || (!available && !complete);
+      button.disabled = running || blocked || (!available && !complete);
       button.hidden = complete && !incomplete;
-      button.textContent = blocked ? '此段无法翻译' : pending ? '正在翻译…' : incomplete ? '重试翻译' : '翻译此处';
+      button.textContent = blocked ? '此段无法翻译' : running ? '正在翻译…' : queued ? '优先翻译' : incomplete ? '重试翻译' : '翻译此处';
       const text = button.parentElement.querySelector('.translation-item-status');
       if (text) text.textContent = selected.map(unit => {
         const state = states[unit.id] || (results[unit.id] ? {state: 'ready'} : {});
@@ -259,7 +260,207 @@
     return data;
   }
 
+  function installTerms() {
+    if (document.getElementById('translation-terms')) return;
+    const button = document.createElement('button');
+    button.id = 'translation-terms';
+    button.type = 'button';
+    button.textContent = '专业术语';
+    exportButton.before(button);
+    const dialog = document.createElement('dialog');
+    dialog.className = 'paper-terms';
+    dialog.setAttribute('aria-label', '论文专业术语');
+    dialog.innerHTML = `
+      <header><strong>论文专业术语</strong><button data-action="close">关闭</button></header>
+      <p>提取会将当前报告中可翻译的原文发送给所选模型。候选词保存后生效，已有译文可单独修复。</p>
+      <nav><button data-action="extract">提取候选术语</button><button data-action="add">添加术语</button>
+        <button data-action="save">保存并检查</button><button data-action="repair">修复强制术语异常</button></nav>
+      <output role="status"></output>
+      <section></section>
+      <footer>按最长术语匹配。命中数 / 已译出现次数。推荐译法只提示，批量修复不包含推荐项。</footer>`;
+    document.body.append(dialog);
+    const area = dialog.querySelector('section');
+    const note = dialog.querySelector('output');
+    const repair = dialog.querySelector('[data-action=repair]');
+    let saved = [], busy = false;
+    function values() {
+      return Array.from(area.querySelectorAll('.term-row'), row =>
+        Array.from(row.querySelectorAll('input,select'), field => field.value.trim()));
+    }
+    function edited() {
+      repair.disabled = true;
+      area.querySelectorAll('details,.term-score').forEach(node => node.remove());
+      note.textContent = '有未保存的更改。保存后重新检查已有译文。';
+    }
+    function add([source, target, mode], stat) {
+      const row = document.createElement('div');
+      row.className = 'term-row';
+      row.innerHTML = `<input aria-label="英文术语" placeholder="英文术语"><input aria-label="中文译法" placeholder="中文译法">
+        <select aria-label="处理方式"><option value="lock">强制</option><option value="prefer">推荐</option>
+        <option value="keep">保留原文</option></select><span class="term-score"></span><button>删除</button>`;
+      const [src, dst] = row.querySelectorAll('input');
+      const select = row.querySelector('select');
+      src.value = source;
+      dst.value = target;
+      select.value = mode;
+      dst.disabled = mode === 'keep';
+      row.oninput = () => {
+        dst.disabled = select.value === 'keep';
+        if (dst.disabled) dst.value = src.value;
+        edited();
+      };
+      row.querySelector('button').onclick = () => { row.remove(); edited(); };
+      area.append(row);
+      if (!stat) return;
+      row.querySelector('.term-score').textContent = stat.checked ? stat.hits + ' / ' + stat.checked :
+        stat.total ? '待译' : '未出现';
+      if (!stat.issues.length) return;
+      const details = document.createElement('details');
+      const summary = document.createElement('summary');
+      summary.textContent = source + ' · ' + stat.issues.length + ' 句不一致';
+      details.append(summary);
+      const fix = document.createElement('button');
+      fix.textContent = '仅修复此术语相关段落';
+      fix.onclick = () => run('repair', source);
+      details.append(fix);
+      for (const issue of stat.issues) {
+        const jump = document.createElement('button');
+        jump.textContent = '定位原文';
+        jump.onclick = () => {
+          const node = document.getElementById(issue.id + '-sentence-' + issue.sentence) ||
+            document.getElementById(issue.id);
+          if (!node) { note.textContent = '当前视图无法定位此句。'; return; }
+          dialog.close();
+          node.scrollIntoView({block: 'center'});
+        };
+        const text = document.createElement('p');
+        text.textContent = issue.original + '\n' + issue.translation;
+        details.append(text, jump);
+      }
+      row.append(details);
+    }
+    function show(data) {
+      saved = data.terms;
+      area.replaceChildren();
+      saved.forEach((entry, i) => add(entry, data.report[i]));
+      const sum = key => data.report.reduce((n, item) => n + item[key], 0);
+      note.textContent = saved.length ? '共 ' + saved.length + ' 条术语 · 已译命中 ' + sum('hits') +
+        ' / ' + sum('checked') + ' · 待译 ' + (sum('total') - sum('checked')) : '尚未配置术语，可自动提取或手动添加。';
+      repair.disabled = !data.report.some(item => item.mode !== 'prefer' && item.issues.length);
+    }
+    async function run(action, source) {
+      if (busy) return;
+      busy = true;
+      dialog.setAttribute('aria-busy', 'true');
+      note.textContent = action === 'extract' ? '正在提取候选术语…' : '处理中…';
+      try {
+        const data = await api('terms', {action, source, ...(action === 'save' ? {terms: values(), previous: saved} : {})});
+        if (action === 'repair') {
+          dialog.close();
+          mode.value = 'bilingual';
+          accept(data);
+          poll();
+        } else if (action === 'extract') {
+          const existing = new Set(values().map(row => row[0].toLowerCase()));
+          const fresh = data.terms.filter(row => !existing.has(row[0].toLowerCase()));
+          fresh.forEach(row => add(row));
+          edited();
+          note.textContent = '新增 ' + fresh.length + ' 条候选 · ' + data.seconds.toFixed(1) + ' 秒。请核对后保存。';
+        } else show(data);
+      } catch (error) { note.textContent = error.message; }
+      finally { dialog.removeAttribute('aria-busy'); busy = false; }
+    }
+    dialog.onclick = event => {
+      const action = event.target.dataset.action;
+      if (!action || busy) return;
+      if (action === 'close') dialog.close();
+      else if (action === 'add') {
+        add(['', '', 'lock']);
+        edited();
+        area.lastElementChild.querySelector('input').focus();
+      } else run(action);
+    };
+    button.onclick = () => { area.replaceChildren(); dialog.showModal(); run('list'); };
+  }
+
+  function installSettings() {
+    if (document.getElementById('translation-settings')) return;
+    const button = document.createElement('button');
+    button.id = 'translation-settings';
+    button.type = 'button';
+    button.textContent = '翻译设置';
+    exportButton.before(button);
+    const dialog = document.createElement('dialog');
+    dialog.className = 'translation-preferences';
+    dialog.setAttribute('aria-label', '翻译设置');
+    dialog.innerHTML = `
+      <form autocomplete="off">
+        <strong>翻译设置</strong>
+        <label>Base URL<input name="base_url" type="url" placeholder="https://api.example.com/v1" required></label>
+        <label>API Key<input name="api_key" type="password" autocomplete="new-password" placeholder="留空使用该地址的钥匙串密钥"></label>
+        <div><button type="button" class="fetch-models">获取模型</button>
+          <select aria-label="可用模型" hidden></select></div>
+        <label>翻译模型<input name="model" placeholder="从列表选择或手动输入模型名" required></label>
+        <label>思考强度<select name="reasoning_effort">
+          <option value="">模型默认</option><option value="none">关闭 · none</option>
+          <option value="minimal">最低 · minimal</option><option value="low">低 · low</option>
+          <option value="medium">中 · medium</option><option value="high">高 · high</option>
+          <option value="xhigh">极高 · xhigh</option></select></label>
+        <small>仅选择模型支持的强度。密钥按地址保存在 macOS 钥匙串。保存后停止当前翻译，并将设置用于新启动的本地预览。</small>
+        <output role="status"></output>
+        <div><button type="button" class="dismiss">取消</button><button type="submit">保存并应用</button></div>
+      </form>`;
+    document.body.append(dialog);
+    const form = dialog.querySelector('form');
+    const {base_url: address, api_key: key, model, reasoning_effort: effort} = form.elements;
+    const list = dialog.querySelector('[aria-label="可用模型"]');
+    const output = dialog.querySelector('output');
+    const load = dialog.querySelector('.fetch-models');
+    function clearList() {
+      list.hidden = true;
+      list.replaceChildren();
+      output.textContent = '';
+    }
+    address.oninput = () => { key.value = model.value = effort.value = ''; clearList(); };
+    key.oninput = clearList;
+    list.onchange = () => { model.value = list.value; effort.value = ''; };
+    model.oninput = () => { list.selectedIndex = 0; effort.value = ''; };
+    button.onclick = async () => {
+      try {
+        const {settings} = await api('status');
+        clearList();
+        for (const [name, value] of Object.entries(settings)) form.elements[name].value = value;
+        dialog.showModal();
+      } catch (error) { showStatus(error.message); }
+    };
+    dialog.querySelector('.dismiss').onclick = () => dialog.close();
+    dialog.onclose = () => { key.value = ''; };
+    dialog.oncancel = event => { if (load.disabled) event.preventDefault(); };
+    async function request(save) {
+      const body = Object.fromEntries(new FormData(form));
+      for (const field of form.elements) field.disabled = true;
+      output.textContent = save ? '正在保存…' : '正在获取模型…';
+      try {
+        if (save) {
+          accept(await api('settings', body));
+          dialog.close();
+        } else {
+          const {models} = await api('models', body);
+          list.replaceChildren(new Option('选择模型', ''), ...models.map(id => new Option(id, id)));
+          list.value = models.includes(model.value) ? model.value : '';
+          list.hidden = false;
+          output.textContent = '已获取 ' + models.length + ' 个模型';
+        }
+      } catch (error) { output.textContent = error.message; }
+      finally { for (const field of form.elements) field.disabled = false; }
+    }
+    load.onclick = () => { if (address.reportValidity()) request(false); };
+    form.onsubmit = event => { event.preventDefault(); request(true); };
+  }
+
   function accept(data) {
+    if (data.settings && localService) installSettings();
+    if (data.terminology && localService) installTerms();
     // A served export may use different translation settings: use the active service's cache only.
     const incoming = data.enabled ? data.results || {} : results;
     installed.forEach(id => {

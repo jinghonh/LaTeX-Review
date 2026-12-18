@@ -72,7 +72,7 @@ def _cached_results(directory, request):
     if not request.get('cache') or not request.get('config') or not manifest.exists():
         return None, ()
     from .cli import _config
-    from .translation import TranslationConfig, cache_key, read_cached_translations, rendered_result, validate_manifest
+    from .translation import TranslationConfig, cache_key, rendered_result, validate_manifest
     configuration = _config(Path(request['config']), bool(request.get('config_explicit', False)))
     if not configuration.get('translation'):
         return None, ()
@@ -83,7 +83,8 @@ def _cached_results(directory, request):
         # Legacy reports remain readable even when their translation protection
         # rules predate the current cache validator. Never reinterpret old keys.
         return None, ('旧报告的翻译清单不兼容，已保留报告内已有译文；未载入缓存译文。',)
-    cached, warnings = read_cached_translations(units, config, Path(request['cache']).expanduser())
+    from .terminology import report_cache
+    cached, warnings = report_cache(directory, units, config, Path(request['cache']).expanduser())
     return {u['id']: rendered_result(u, cached[cache_key(u, config)])
             for u in units if not u.get('error') and cache_key(u, config) in cached}, warnings
 

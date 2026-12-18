@@ -72,9 +72,13 @@ def _merge_translation(global_values: dict, project_values: dict) -> dict:
 def _config(path: Path, explicit: bool) -> dict:
     global_path = global_config_path()
     shared = _read_config(global_path, False)
+    # Ignore retired tables in existing configs without rewriting user files.
+    data = _read_config(path.expanduser(), explicit)
+    for section in ("checks", "knowledge", "semantic"):
+        shared.pop(section, None)
+        data.pop(section, None)
     if extra := set(shared) - {"translation"}:
         raise ConfigurationError(f"全局配置 {global_path} 仅支持 [translation]，含未知字段：{', '.join(sorted(extra))}")
-    data = _read_config(path.expanduser(), explicit)
     if "translation" in shared or "translation" in data:
         data["translation"] = _merge_translation(shared.get("translation", {}), data.get("translation", {}))
     allowed = {"entry", "ignore", "render", "diff", "git", "output", "macros", "compile", "translation", "source", "project"}

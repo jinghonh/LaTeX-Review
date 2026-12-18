@@ -28,8 +28,8 @@ def login_url(path='/', query=''):
 def report_navigation(html):
     link = ('<nav aria-label="站点导航" style="margin-bottom:12px">'
             '<a id="site-report-home" href="/" style="display:inline-flex;align-items:center;'
-            'gap:6px;padding:5px 10px;border:1px solid #c5d8c9;border-radius:4px;'
-            'background:#edf5ef;color:#205c49;font-size:12px;text-decoration:none;'
+            'gap:6px;padding:5px 10px;border:1px solid #acdec8;border-radius:6px;'
+            'background:#e6f7ed;color:#146c55;font-size:12px;text-decoration:none;'
             'font-family:inherit">← 返回首页</a></nav>')
     marker = '<div class="report-identity">'
     if marker in html:

@@ -30,6 +30,7 @@ class Numbering:
     labels: dict[str, str] = field(default_factory=dict)
     # Replacement TeX uses explicit tags, so each side has independent counters.
     equations: dict[str, str] = field(default_factory=dict)
+    captions: dict[int, str] = field(default_factory=dict)
     unknown: set[str] = field(default_factory=set)
 
 
@@ -44,7 +45,7 @@ def _roman(value: int) -> str:
 
 class _Counters:
     def __init__(self, book: bool):
-        self.values = dict.fromkeys((*_HEADINGS, 'paragraph', 'subparagraph', 'figure', 'table', 'equation'), 0)
+        self.values = dict.fromkeys((*_HEADINGS, 'paragraph', 'subparagraph', 'figure', 'table', 'equation', 'algorithm'), 0)
         self.values['secnumdepth'] = 2 if book else 3
         self.formats = {name: r'\arabic{' + name + '}' for name in self.values}
         self.formats['part'] = r'\Roman{part}'
@@ -168,18 +169,30 @@ def _rows(raw: str) -> list[tuple[int, int]]:
 def resolve_numbering(project: ParsedProject, metadata: dict | None = None) -> Numbering:
     result = Numbering()
     text = _masked(project.expanded.text)
-    class_match = re.search(r'\\documentclass(?:\[[^\]]*\])?\s*\{([^{}]+)\}', text)
-    book = bool(class_match and class_match.group(1) in {'book', 'report', 'scrbook', 'scrreprt', 'memoir'})
+    book = project.document_class in {'book', 'report', 'scrbook', 'scrreprt', 'memoir'}
     counters = _Counters(book)
-    if class_match and class_match.group(1) not in {'article', 'book', 'report'}:
+    # cas-sc and elsarticle use article counters before the appendix.
+    if project.document_class not in {'', 'article', 'book', 'report', 'cas-sc', 'elsarticle'}:
         # A custom class can redefine every printed counter; do not guess article defaults.
-        for name in (*_HEADINGS, 'figure', 'table', 'equation'):
+        for name in (*_HEADINGS, 'figure', 'table', 'equation', 'algorithm'):
             counters.formats[name] = r'\unknown'
     metadata = metadata or {}
     compiled = {key: _ungroup(value) for key, value in {**_compiled_labels(project), **metadata.get('labels', {})}.items()}
     nodes = {node.expanded_start: node for node in project.nodes
-             if node.review.type in {*_HEADINGS, 'equation'}}
-    floats = [node for node in project.nodes if node.review.type in {'figure', 'table'}]
+             if node.review.type in {*_HEADINGS, 'equation', 'theorem'}}
+    floats = [node for node in project.nodes if node.review.type in {'figure', 'table', 'algorithm'}]
+    # Independent counters, optionally reset within a section. Shared counters need aux labels.
+    independent = set()
+    for key, parent in re.findall(r'\\newtheorem\s*\{(\w+)\}\s*\{[^{}]*\}\s*(?:\[(\w+)\])?', text):
+        if parent and parent not in _HEADINGS:
+            continue
+        independent.add(key)
+        if parent:
+            counters.resets.setdefault(parent, set()).add(key)
+        counters.formats[key] = ('\\the' + parent + '.' if parent else '') + r'\arabic{' + key + '}'
+    subfigure = False
+    subcounts = {}
+    line = None
     current = None
     cursor = 0
     subequations = []
@@ -240,6 +253,10 @@ def resolve_numbering(project: ParsedProject, metadata: dict | None = None) -> N
         cursor = match.end()
         if name in {'begin', 'end'}:
             env = _argument(text, cursor)
+            if env and env[1] == 'subfigure':
+                subfigure = name == 'begin'
+            if env and env[1] == 'algorithmic':
+                line = 0 if name == 'begin' else None
             if env and env[1] == 'subequations':
                 if name == 'begin':
                     counters.step('equation')
@@ -252,7 +269,27 @@ def resolve_numbering(project: ParsedProject, metadata: dict | None = None) -> N
                     counters.values['equation'], counters.formats['equation'] = subequations.pop()
                 cursor = env[0]
                 continue
+        if line is not None and name.lower() in {
+                'state', 'return', 'while', 'endwhile', 'loop', 'endloop', 'for', 'endfor',
+                'if', 'elsif', 'else', 'endif'}:
+            line += 1
+            current = str(line)
         node = nodes.get(at)
+        if node and node.review.type == 'theorem':
+            env = _argument(text, cursor)
+            if env:
+                key = env[1]
+                current = None
+                if key in independent:
+                    counters.step(key)
+                    current = counters.number(key)
+                label = re.match(r'\s*\\label\s*\{([^{}]+)\}', text[env[0]:node.expanded_end])
+                if label:
+                    current = compiled.get(label.group(1), current)
+                if current is not None:
+                    assign(node, current)
+                cursor = env[0]
+            continue
         if node and node.review.type == 'equation':
             equation(node)
             cursor = node.expanded_end
@@ -316,6 +353,12 @@ def resolve_numbering(project: ParsedProject, metadata: dict | None = None) -> N
             main = 'chapter' if book else 'section'
             counters.values[main] = counters.values['section' if book else 'subsection'] = 0
             counters.formats[main] = r'\Alph{' + main + '}'
+            if project.document_class == 'elsarticle':
+                counters.formats['section'] = r'Appendix \Alph{section}'
+                counters.values['equation'] = 0
+                counters.resets['section'].add('equation')
+                for key in ('figure', 'table', 'equation'):
+                    counters.formats[key] = r'\Alph{section}.\arabic{' + key + '}'
             continue
         if node and name in _HEADINGS:
             arg = _argument(text, cursor)
@@ -328,14 +371,37 @@ def resolve_numbering(project: ParsedProject, metadata: dict | None = None) -> N
                 current = next((compiled[key] for key in node.labels if key in compiled), current)
                 assign(node, current)
             continue
-        if name == 'caption':
+        if name in {'caption', 'captionof'}:
             owner = next((item for item in floats if item.expanded_start < at < item.expanded_end), None)
-            if owner and not text[match.end():].startswith('*'):
-                counters.step(owner.review.type)
-                current = counters.number(owner.review.type)
-                current = next((compiled[key] for key in owner.labels if key in compiled), current)
-                assign(owner, current)
             arg = _argument(text, cursor)
+            kind = owner.review.type if owner else None
+            if name == 'captionof' and arg:
+                kind = arg[1]
+                arg = _argument(text, arg[0])
+            if owner and kind in {'figure', 'table', 'algorithm'} and not text[match.end():].startswith('*'):
+                label = re.match(r'\s*\\label\s*\{([^{}]+)\}', text[arg[0]:owner.expanded_end]) if arg else None
+                if subfigure and kind == 'figure':
+                    # A group of subfigures shares a single parent counter, even
+                    # when the main caption comes after the subcaptions.
+                    key = owner.review.id
+                    subcounts[key] = subcounts.get(key, 0) + 1
+                    if key not in result.nodes and subcounts[key] == 1:
+                        counters.step(kind)
+                    counters.values['subfigure'] = subcounts[key]
+                    current = counters.expand(r'{\thefigure}\alph{subfigure}')
+                else:
+                    if kind != 'figure' or owner.review.id not in subcounts:
+                        counters.step(kind)
+                    current = counters.number(kind)
+                if label:
+                    current = compiled.get(label[1], current)
+                if not subfigure and kind == owner.review.type:
+                    if not label and len(owner.labels) == 1:
+                        current = compiled.get(owner.labels[0], current)
+                    assign(owner, current)
+                    current = result.nodes.get(owner.review.id, current)
+                if current is not None:
+                    result.captions[at] = current
             cursor = arg[0] if arg else cursor
             continue
         if name == 'label':

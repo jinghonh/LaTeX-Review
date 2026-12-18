@@ -37,18 +37,19 @@ def sentence_report(tmp_path):
 
 
 @pytest.fixture
-def browser_page():
+def browser_page(request):
     api = pytest.importorskip('playwright.sync_api')
-    with api.sync_playwright() as playwright:
-        try:
-            browser = playwright.chromium.launch(executable_path=os.environ.get("LATEX_REVIEW_BROWSER"))
-        except api.Error as exc:
-            pytest.skip(f'浏览器运行环境不可用：{exc}')
-        page = browser.new_page(viewport={'width': 1280, 'height': 900})
+    try:
+        browser = request.getfixturevalue('isolated_browser')
+    except api.Error as exc:
+        if os.environ.get('LATEX_REVIEW_REQUIRE_BROWSER') == '1':
+            raise
+        pytest.skip(f'浏览器运行环境不可用：{exc}')
+    with browser.new_context(viewport={'width': 1280, 'height': 900}) as context:
+        page = context.new_page()
         # These interactions must also work when the optional math CDN is unavailable.
         page.route('**/*', lambda route: route.abort() if route.request.url.startswith('https://') else route.continue_())
         yield page
-        browser.close()
 
 
 def test_inline_expansion_keeps_reading_position(reading_report, browser_page):
@@ -68,7 +69,46 @@ def test_inline_expansion_keeps_reading_position(reading_report, browser_page):
     assert abs(summary.bounding_box()['y'] - before) <= 2
     page.locator('#next-change').click()
     assert page.locator('.inline-change[open]').count() == 1
-    assert page.locator('.inline-change[open] > summary').bounding_box()['y'] < 200
+    summary_box = page.locator('.inline-change[open] > summary').bounding_box()
+    toolbar_box = page.locator('.report-controls').bounding_box()
+    assert summary_box['y'] >= toolbar_box['y'] + toolbar_box['height']
+    assert summary_box['y'] + summary_box['height'] < page.evaluate('innerHeight')
+
+
+@pytest.mark.parametrize('width', [1100, 1280, 1600])
+@pytest.mark.parametrize('directory', ['sections', 'changes'])
+def test_compare_panels_fit_with_directory_open(tmp_path, browser_page, width, directory):
+    # A wide table must scroll inside its panel, not enlarge the grid item.
+    for side in ('old', 'new'):
+        source = tmp_path / side
+        source.mkdir()
+        (source / 'main.tex').write_text(
+            '\\documentclass{article}\n\\begin{document}\n\\section{Results}\n'
+            f'The {side} model predicts the boundary from the observation history.\n\n'
+            '\\begin{tabular}{llllll}\n'
+            'Method & Coefficient error & Support error & Boundary error & Hausdorff distance & Convexity violations'
+            '\\\\\n\\end{tabular}\n\\end{document}\n',
+            encoding='utf-8',
+        )
+    with resolve_sources(entry='main.tex', old_dir=tmp_path / 'old', new_dir=tmp_path / 'new') as pair:
+        old, new = parse_project(pair.old.expand()), parse_project(pair.new.expand())
+        report = write_report(old, new, compare_projects(old, new), tmp_path / 'report', pdf_converter='', single_file=True)
+    page = browser_page
+    page.set_viewport_size({'width': width, 'height': 900})
+    page.goto(report.html.as_uri())
+    toggle = page.locator(f'#toggle-{directory}')
+    if toggle.get_attribute('aria-expanded') != 'true':
+        toggle.click()
+    page.locator('#layout-mode').select_option('compare')
+    assert page.locator(f'#{directory}-side').is_visible()
+
+    old = page.locator('.preview-side[data-side="old"]').bounding_box()
+    new = page.locator('.preview-side[data-side="new"]').bounding_box()
+    main = page.locator('main').bounding_box()
+    assert old['x'] >= main['x']
+    assert old['x'] + old['width'] <= new['x']
+    assert new['x'] + new['width'] <= main['x'] + main['width']
+    assert not page.evaluate('document.documentElement.scrollWidth > innerWidth')
 
 
 def test_reading_inline_navigation_and_filters(reading_report, browser_page):
@@ -209,6 +249,24 @@ def test_unanchored_deletion_does_not_abort_margin_layout(tmp_path, browser_page
     assert '新稿中没有可确定的对应位置。' in note.inner_text()
     assert note.locator('.inline-specific-changes').get_attribute('open') is None
     assert_margin_notes_do_not_overlap(page)
+
+
+def test_short_report_keeps_scroll_during_margin_note_layout(sentence_report, browser_page):
+    page = browser_page
+    page.goto(sentence_report.html.as_uri())
+    page.wait_for_function('!window.reviewReadingPosition.isResizing()')
+    positions = page.evaluate("""async () => {
+        document.querySelector('.change-trigger').click();
+        const positions = [scrollY];
+        // ResizeObserver schedules the margin layout on the following frame.
+        for (let frame = 0; frame < 4; frame++) {
+            await new Promise(requestAnimationFrame);
+            positions.push(scrollY);
+        }
+        return positions;
+    }""")
+    assert positions[0] > 0
+    assert max(positions) - min(positions) <= 1
 
 
 def test_underlined_sentence_opens_matching_margin_comparison(sentence_report, browser_page):

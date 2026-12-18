@@ -42,6 +42,7 @@ class PreviewResult:
     _style: str = field(default="", repr=False, compare=False)
     _content: str | None = field(default=None, repr=False, compare=False)
     _math_scripts: str = field(default="", repr=False, compare=False)
+    _fragment_plan: object = field(default=None, repr=False, compare=False)
 
     def compose(self, *, title: str = "LaTeX 内容预览", style: str = "",
                 head: str = "", body_class: str = "", before_main: str | None = None,
@@ -113,6 +114,13 @@ def _e(value: object) -> str:
     return escape(str(value), quote=True)
 
 
+def _normalized_whitespace(value) -> str:
+    """Normalize comparison text only; emitted markup remains untouched."""
+    if type(value) is str:
+        return ' '.join(value.split())
+    return re.sub(r'\s+', ' ', value).strip()
+
+
 def _anchor(side: str, node_id: str) -> str:
     return f"{side}-{node_id}"
 
@@ -132,7 +140,7 @@ def _reference_html(key: str, raw: str, project: ParsedProject, side: str, ancho
     elif raw.startswith(r'\eqref'):
         label = '(' + label + ')'
     elif raw.startswith(r'\autoref'):
-        label = {'figure': 'Figure', 'table': 'Table', 'equation': 'Equation', 'section': 'section',
+        label = {'figure': 'Figure', 'table': 'Table', 'algorithm': 'Algorithm', 'equation': 'Equation', 'section': 'section',
                  'subsection': 'subsection', 'subsubsection': 'subsubsection', 'chapter': 'chapter', 'part': 'part'}.get(node.type, '') + ' ' + label
     # A source-only preview cannot infer page numbers.
     if raw.startswith(r'\pageref'):
@@ -304,6 +312,8 @@ def _dom_html(node: object, project: ParsedProject, side: str, inline: list[Pars
     name = getattr(node, "nodeName", "")
     if name == "#text":
         return _e(str(node))
+    if name in {"&", "%", "_", "#", "$"}:
+        return _e(name)
     if name == "sep":
         return " · "
     if name in {"label", "centering", "hfill", "noindent", "vfill", "footnotesize", "arraybackslash", "bibliographystyle"}:
@@ -358,10 +368,44 @@ def _dom_html(node: object, project: ParsedProject, side: str, inline: list[Pars
     return children
 
 
+def _literal_inline_html(raw: str) -> str | None:
+    """Render only unambiguous literal ASCII, preserving plasTeX's padding.
+
+    TeX syntax, typography shortcuts and non-ASCII/control characters retain the
+    existing parser. This avoids constructing a whole TeX context per plain
+    prose/sentence fragment without changing formula/macro or anchor handling.
+    """
+    if ('\\' in raw or re.search(r"[{}$%&#_^~`]|[^\x20-\x7e\t\r\n]", raw)
+            or '--' in raw or "''" in raw):
+        return None
+    text = ' '.join(raw.split())
+    return ' ' + _e(text) + ' ' if text else ''
+
+
+def _tex_or_pdf(raw: str, start: int) -> tuple[str, int] | None:
+    """Return the typeset argument and the end of the PDF bookmark."""
+    if not raw.startswith(r"\texorpdfstring{", start):
+        return None
+    mask = _masked(raw)
+    first = _argument(mask, start + len(r"\texorpdfstring"))
+    bookmark = _argument(mask, first[0]) if first else None
+    if first and bookmark:
+        return raw[first[2]:first[0] - 1], bookmark[0]
+    return None
+
+
 def _inline_html(raw: str, project: ParsedProject, side: str, inline: list[ParsedNode] | None = None,
                  diagnostics: list[Diagnostic] | None = None, source: SourceLocation | None = None,
                  base_start: int | None = None) -> str:
     inline = inline or []
+    if not inline:
+        # A protected translation token contains both arguments and no child nodes.
+        title = _tex_or_pdf(raw, 0)
+        if title and title[1] == len(raw):
+            return _inline_html(title[0], project, side, diagnostics=diagnostics, source=source)
+        literal = _literal_inline_html(raw)
+        if literal is not None:
+            return literal
     heading = re.match(r"^(\s*)\\(?:paragraph|subparagraph)\*?\s*\{([^{}]*)\}", raw)
     if heading:
         remainder = heading.end()
@@ -375,15 +419,23 @@ def _inline_html(raw: str, project: ParsedProject, side: str, inline: list[Parse
         cursor = 0
         for item in sorted((node for node in inline if node.review.type == "fallback"), key=lambda node: node.expanded_start):
             relative = item.expanded_start - base_start if base_start is not None else raw.find(item.review.raw_latex, cursor)
-            if relative < 0:
+            if relative < cursor:
                 continue
             prefix = [child for child in inline if child.review.type != "fallback" and
                       (base_start is None or base_start + cursor <= child.expanded_start < base_start + relative)]
             pieces.append(_inline_html(raw[cursor:relative], project, side, prefix, diagnostics, source,
                                        None if base_start is None else base_start + cursor))
-            pieces.append(f'<span class="preview-unavailable" id="{_e(_anchor(side, item.review.id))}" '
-                          f'data-node-id="{_e(item.review.id)}">此处暂无法预览</span>')
+            anchor = f'id="{_e(_anchor(side, item.review.id))}" data-node-id="{_e(item.review.id)}"'
             cursor = relative + len(item.review.raw_latex)
+            # The parser owns only the first group. Consume the PDF bookmark
+            # in the preview without changing the source span or node ID.
+            title = _tex_or_pdf(raw, relative)
+            if title:
+                value, cursor = title
+                content = _inline_html(value, project, side, diagnostics=diagnostics, source=source)
+                pieces.append(f'<span {anchor}>{content}</span>')
+                continue
+            pieces.append(f'<span class="preview-unavailable" {anchor}>此处暂无法预览</span>')
         suffix = [child for child in inline if child.review.type != "fallback" and
                   (base_start is None or child.expanded_start >= base_start + cursor)]
         pieces.append(_inline_html(raw[cursor:], project, side, suffix, diagnostics, source,
@@ -500,16 +552,45 @@ def _caption(raw: str) -> tuple[str, int] | None:
     return None if argument is None else (raw[argument[2]:argument[0] - 1], argument[2])
 
 
-def _embedded_fallbacks(children: list[ParsedNode], side: str) -> str:
-    return "".join(
-        f'<p class="node-warning" id="{_e(_anchor(side, child.review.id))}" '
-        f'data-node-id="{_e(child.review.id)}">此处暂无法预览</p>'
-        for child in children if child.review.type == "fallback"
-    )
+def _embedded_fallbacks(node: ParsedNode, children: list[ParsedNode], project: ParsedProject,
+                        side: str, diagnostics: list[Diagnostic]) -> str:
+    parts = []
+    raw = node.review.raw_latex
+    for child in children:
+        if child.review.type != "fallback":
+            continue
+        cmd = child.review.raw_latex
+        anchor = f'id="{_e(_anchor(side, child.review.id))}" data-node-id="{_e(child.review.id)}"'
+        start = child.expanded_start - node.expanded_start
+        if cmd == r"\addlinespace" or (cmd == r"\arraystretch" and
+                re.search(r"\\renewcommand\s*\{\s*$", raw[:start])):
+            parts.append(f'<span {anchor}></span>')
+            continue
+        if cmd in {r"\captionof{figure}", r"\captionof{table}"}:
+            arg = _argument(_masked(raw), start + len(cmd))
+            if arg:
+                caption = _inline_html(raw[arg[2]:arg[0] - 1], project, side,
+                                       diagnostics=diagnostics, source=node.review.source)
+                number = project.numbering.captions.get(child.expanded_start)
+                if number:
+                    label = "Figure " if cmd == r"\captionof{figure}" else "Table "
+                    caption = f'<span class="structure-number">{_e(label + number)}</span>{caption}'
+                if cmd == r"\captionof{figure}":
+                    parts.append(f'<figcaption {anchor}>{caption}</figcaption>')
+                else:
+                    parts.append(f'<p class="table-caption" {anchor}>{caption}</p>')
+                continue
+        parts.append(f'<p class="node-warning" {anchor}>此处暂无法预览</p>')
+    return "".join(parts)
 
 
 def _table_cell_html(cell: str, project: ParsedProject, side: str, diagnostics: list[Diagnostic],
                      source: SourceLocation) -> str:
+    box = re.match(r"\s*\\makebox(?![A-Za-z@])", cell)
+    if box:
+        arg = _argument(_masked(cell), box.end())
+        if arg and not cell[arg[0]:].strip():
+            return _table_cell_html(arg[1], project, side, diagnostics, source)
     stacked = re.fullmatch(r"\s*\\(?:makecell|shortstack)(?:\[[^\]]*\])?\s*\{(.*)\}\s*", cell, re.S)
     if stacked:
         return "<br>".join(_table_cell_html(part, project, side, diagnostics, source)
@@ -584,6 +665,96 @@ def _table_preview(node: ParsedNode, project: ParsedProject, side: str,
     return "".join(rendered)
 
 
+def _cas_metadata(node: ParsedNode, project: ParsedProject, side: str, diagnostics: list[Diagnostic]) -> str:
+    raw = _masked(node.review.raw_latex)
+    command = re.match(r"\\([A-Za-z@]+)", raw)
+    if not command:
+        return ""
+    name = command.group(1)
+
+    def inline(value, owner=node):
+        return _inline_html(value, project, side, diagnostics=diagnostics, source=owner.review.source).strip()
+
+    if name == "printcredits":
+        author = ""
+        entries = []
+        for item in project.nodes:
+            if item.expanded_start >= node.expanded_start:
+                break
+            if item.review.type != "metadata":
+                continue
+            text = _masked(item.review.raw_latex)
+            field = re.match(r"\\(author|credit)\b", text)
+            arg = _argument(text, field.end()) if field else None
+            if arg:
+                if field.group(1) == "author":
+                    author = inline(arg[1], item)
+                else:
+                    entries.append(f"<p><strong>{author}</strong> — {inline(arg[1], item)}</p>")
+        return "<h3>CRediT authorship contribution statement</h3>" + "".join(entries) if entries else ""
+    if name == "cormark":
+        return "<sup>*</sup>"
+    if name not in {"author", "ead", "affiliation", "tnotetext", "cortext"}:
+        return ""
+    arg = _argument(raw, command.end())
+    if not arg:
+        return ""
+    value = arg[1]
+    mark = re.match(r"\s*\[([^\]]*)\]", raw[command.end():])
+    index = f"<sup>{_e(mark.group(1))}</sup>" if mark else ""
+    if name == "author":
+        return f"<strong>{inline(value)}</strong>{index}"
+    if name == "ead":
+        return f'<small class="author-email">{_e(value)}</small>'
+    if name == "affiliation":
+        fields = re.split(r",\s*(?=[a-zA-Z]+\s*=)", value)
+        address = ", ".join(inline(re.sub(r"^\s*[a-zA-Z]+\s*=\s*", "", part)) for part in fields)
+        return f"<small>{index} {address}</small>"
+    return "<small>" + ("<sup>*</sup> " if name == "cortext" else "") + inline(value) + "</small>"
+
+
+_ALGORITHM_STEP = re.compile(
+    r"\\(Require|Ensure|Statex|State|Return|While|EndWhile|Loop|EndLoop|For|EndFor|If|ElsIf|Else|EndIf)(?![A-Za-z@])", re.I)
+
+
+def _algorithm_html(node: ParsedNode, project: ParsedProject, side: str, diagnostics: list[Diagnostic]) -> str:
+    raw = _masked(node.review.raw_latex)
+    algorithm = re.search(r"\\begin\{algorithmic\}(?:\[[^\]]*\])?(.*?)\\end\{algorithmic\}", raw, re.S)
+    body = algorithm.group(1).strip() if algorithm else ""
+    if not _ALGORITHM_STEP.match(body):
+        diagnostics.append(Diagnostic("preview_fallback", "warning", "无法解析算法步骤，已保留源码",
+                                      source_old=node.review.source if side == "old" else None,
+                                      source_new=node.review.source if side == "new" else None))
+        return f'<pre class="algorithm-source">{_e(node.review.raw_latex)}</pre>'
+    caption = _caption(raw)
+    title = _inline_html(caption[0], project, side, diagnostics=diagnostics, source=node.review.source) if caption else ""
+    heading = _number_prefix(node, project, "Algorithm ") or "Algorithm "
+    labels = {"require": "Input", "ensure": "Output", "return": "Return", "while": "while", "for": "for",
+              "loop": "loop", "endloop": "end loop",
+              "endwhile": "end while", "endfor": "end for", "if": "if", "elsif": "else if", "else": "else", "endif": "end if"}
+    steps = []
+    depth = number = 0
+    matches = list(_ALGORITHM_STEP.finditer(body))
+    for index, match in enumerate(matches):
+        name = match.group(1).lower()
+        text = body[match.end():matches[index + 1].start() if index + 1 < len(matches) else len(body)].strip()
+        if name == "state" and not text:  # \State \Return ...
+            continue
+        if name in {"endloop", "endwhile", "endfor", "endif", "else", "elsif"}:
+            depth = max(0, depth - 1)
+        if name in {"require", "ensure", "statex"}:
+            attrs = 'class="algorithm-note"'
+        else:
+            number += 1
+            attrs = f'value="{number}"'
+        label = f"<strong>{labels[name]}</strong> " if name in labels else ""
+        content = _inline_html(text, project, side, diagnostics=diagnostics, source=node.review.source)
+        steps.append(f'<li {attrs} style="padding-inline-start:{depth * 1.25:g}em">{label}{content}</li>')
+        if name in {"loop", "while", "for", "if", "else", "elsif"}:
+            depth += 1
+    return f'<strong>{heading}{title}</strong><ol>{"".join(steps)}</ol>'
+
+
 def _body(node: ParsedNode, project: ParsedProject, side: str, by_id: dict[str, ParsedNode], diagnostics: list[Diagnostic],
           figure_assets: Mapping[tuple[str, str], str] | None = None,
           sentence_highlights: Mapping[tuple[str, str], frozenset[int]] | None = None) -> str:
@@ -597,7 +768,9 @@ def _body(node: ParsedNode, project: ParsedProject, side: str, by_id: dict[str, 
         title_html = _inline_html(title, project, side, title_children, diagnostics, node.review.source,
                                   node.expanded_start + arg[2] if arg else None)
         heading = f"<h{depth}>{_number_prefix(node, project)}{title_html}</h{depth}>"
-        return heading + "".join(_render_node(child, project, side, by_id, diagnostics, figure_assets, sentence_highlights) for child in children)
+        return heading + "".join(
+            _render_node(child, project, side, by_id, diagnostics, figure_assets, sentence_highlights)
+            for child in children if child.review.type != "fallback" or child.expanded_end > node.expanded_end)
     if kind == "paragraph":
         changed = (sentence_highlights or {}).get((side, node.review.id))
         if changed is not None:
@@ -624,7 +797,7 @@ def _body(node: ParsedNode, project: ParsedProject, side: str, by_id: dict[str, 
             canonical = _inline_html(raw, project, side, children, diagnostics, node.review.source, node.expanded_start)
             # Sentence fragments can change plasTeX context or inline-node matching.
             # Keep the canonical rendering when marking sentences would change it.
-            if re.sub(r'\s+', ' ', ''.join(original_pieces)).strip() != re.sub(r'\s+', ' ', canonical).strip():
+            if _normalized_whitespace(''.join(original_pieces)) != _normalized_whitespace(canonical):
                 return f'<p>{canonical}</p>'
             return f'<p>{"".join(pieces)}</p>'
         return f'<p>{_inline_html(node.review.raw_latex, project, side, children, diagnostics, node.review.source, node.expanded_start)}</p>'
@@ -646,7 +819,9 @@ def _body(node: ParsedNode, project: ParsedProject, side: str, by_id: dict[str, 
         title = "摘要" if kind == "abstract" else "关键词"
         return f"<h3>{title}</h3>" + "".join(_render_node(child, project, side, by_id, diagnostics, figure_assets, sentence_highlights) for child in children)
     if kind == "metadata":
-        return ""  # 元数据保留结构与来源，正文阅读内容由后续界面批次处理。
+        return _cas_metadata(node, project, side, diagnostics) if project.document_class == "cas-sc" else ""
+    if kind == "algorithm":
+        return _algorithm_html(node, project, side, diagnostics)
     if kind == "list":
         tag = "ol" if node.review.raw_latex.startswith("\\begin{enumerate}") else "ul"
         return f"<{tag}>" + "".join(_render_node(child, project, side, by_id, diagnostics, figure_assets, sentence_highlights) for child in children) + f"</{tag}>"
@@ -658,7 +833,7 @@ def _body(node: ParsedNode, project: ParsedProject, side: str, by_id: dict[str, 
     if kind == "theorem":
         name = re.match(r"\\begin\{([^{}]+)\}", node.review.raw_latex)
         title = name.group(1) if name else "定理"
-        return f'<p class="theorem-title">{_e(title)}</p>' + "".join(_render_node(child, project, side, by_id, diagnostics, figure_assets, sentence_highlights) for child in children)
+        return f'<p class="theorem-title">{_e(title)} {_number_prefix(node, project)}</p>' + "".join(_render_node(child, project, side, by_id, diagnostics, figure_assets, sentence_highlights) for child in children)
     if kind == "figure":
         caption = _caption(node.review.raw_latex)
         assets = (figure_assets or {}).get((side, node.review.id))
@@ -685,9 +860,34 @@ def _body(node: ParsedNode, project: ParsedProject, side: str, by_id: dict[str, 
                 suffix = _e(_without_comments(caption[0][cursor:])[0])
                 pieces.append(suffix)
                 original_pieces.append(suffix)
-                if re.sub(r'\s+', ' ', ''.join(original_pieces)).strip() == re.sub(r'\s+', ' ', caption_html).strip():
+                if _normalized_whitespace(''.join(original_pieces)) == _normalized_whitespace(caption_html):
                     caption_html = "".join(pieces)
-        return assets + missing + (f'<figcaption>{_number_prefix(node, project, "Figure ")}{caption_html}</figcaption>' if caption else "") + _embedded_fallbacks(children, side)
+        embedded = _embedded_fallbacks(node, children, project, side, diagnostics)
+        if any(child.review.raw_latex == r"\captionof{table}" for child in children):
+            embedded += _table_preview(node, project, side, diagnostics) or ""
+        title = ""
+        if caption:
+            # Keep the first caption as the translation/annotation target. A
+            # subcaption and the parent caption have different numbers.
+            raw = node.review.raw_latex
+            mask = _masked(raw)
+            for index, match in enumerate(re.finditer(r"\\caption(?![A-Za-z@])", mask)):
+                arg = _argument(mask, match.end())
+                if not arg:
+                    continue
+                number = project.numbering.captions.get(node.expanded_start + match.start())
+                prefix = f'<span class="structure-number">Figure {_e(number)}</span> ' if number else ""
+                if index == 0:
+                    title = f'<figcaption>{prefix}{caption_html.lstrip()}</figcaption>'
+                else:
+                    start = node.expanded_start + arg[2]
+                    end = node.expanded_start + arg[0] - 1
+                    local = [child for child in caption_children
+                             if start <= child.expanded_start and child.expanded_end <= end]
+                    content = _inline_html(raw[arg[2]:arg[0] - 1], project, side, local,
+                                           diagnostics, node.review.source, start)
+                    title += f'<p class="figure-caption">{prefix}{content.lstrip()}</p>'
+        return assets + missing + title + embedded
     if kind == "table":
         caption = _caption(node.review.raw_latex)
         caption_children = [child for child in children if child.review.type != "fallback"]
@@ -697,7 +897,7 @@ def _body(node: ParsedNode, project: ParsedProject, side: str, by_id: dict[str, 
             table_html = f'<img class="compiled-fragment" src="{_e(compiled)}" alt="表格预览" loading="lazy">'
         return ((f'<p class="table-caption">{_number_prefix(node, project, "Table ")}{_inline_html(caption[0], project, side, caption_children, diagnostics, node.review.source, node.expanded_start + caption[1])}</p>' if caption else "")
                 + (table_html or '<p class="preview-unavailable">此处暂无法预览</p>')
-                + _embedded_fallbacks(children, side))
+                + _embedded_fallbacks(node, children, project, side, diagnostics))
     if kind == "bibliography" and not children and project.bibliography:
         # 保持引用键预览口径；文献字段不写入阅读页面。
         entries = []
@@ -719,18 +919,6 @@ def _body(node: ParsedNode, project: ParsedProject, side: str, by_id: dict[str, 
         if quote:
             return '<blockquote>' + _inline_html(quote.group(1), project, side, diagnostics=diagnostics,
                                                   source=node.review.source) + '</blockquote>'
-        algorithm = re.search(r"\\begin\{algorithmic\}(?:\[[^\]]*\])?(.*?)\\end\{algorithmic\}", raw, re.S)
-        if raw.startswith(r"\begin{algorithm}") and algorithm:
-            caption = _caption(raw)
-            steps = []
-            for match in re.finditer(r"\\(REQUIRE|ENSURE|STATE|RETURN)(?![A-Za-z@])(.*?)(?=\\(?:REQUIRE|ENSURE|STATE|RETURN)(?![A-Za-z@])|$)", algorithm.group(1), re.S):
-                label = {"REQUIRE": "Input: ", "ENSURE": "Output: ", "STATE": "", "RETURN": "Return: "}[match.group(1)]
-                steps.append('<li>' + label + _inline_html(match.group(2), project, side,
-                                                          diagnostics=diagnostics, source=node.review.source) + '</li>')
-            if steps and re.match(r"\s*\\(?:REQUIRE|ENSURE|STATE|RETURN)(?![A-Za-z@])", algorithm.group(1)):
-                title = _inline_html(caption[0], project, side, diagnostics=diagnostics,
-                                     source=node.review.source) if caption else "Algorithm"
-                return '<p><strong>' + title + '</strong></p><ol>' + "".join(steps) + '</ol>'
         return '<p class="preview-unavailable">此处暂无法预览</p>'
     if kind == "environment":
         return "".join(_render_node(child, project, side, by_id, diagnostics, figure_assets, sentence_highlights) for child in children)
@@ -752,10 +940,16 @@ def _render_node(node: ParsedNode, project: ParsedProject, side: str, by_id: dic
 def _side(project: ParsedProject, side: str, title: str, diagnostics: list[Diagnostic],
           figure_assets: Mapping[tuple[str, str], str] | None = None,
           extra_nodes: tuple[ReviewNode, ...] = (),
-          sentence_highlights: Mapping[tuple[str, str], frozenset[int]] | None = None) -> str:
+          sentence_highlights: Mapping[tuple[str, str], frozenset[int]] | None = None,
+          *, _fragments=None) -> str:
     by_id = project.by_id()
     roots = [node for node in project.nodes if node.review.parent_id is None]
-    content = "".join(_render_node(node, project, side, by_id, diagnostics, figure_assets, sentence_highlights) for node in roots)
+    parts = [(node.review.id, _render_node(node, project, side, by_id, diagnostics, figure_assets, sentence_highlights))
+             for node in roots]
+    content = "".join(html for _, html in parts)
+    if _fragments is not None:
+        from .preview_fragments import RootFragment
+        _fragments.extend(RootFragment(id, html) for id, html in parts)
     if extra_nodes:
         comments = [node for node in extra_nodes if node.type == "comment"]
         bibliography = [node for node in extra_nodes if node.type == "bibliography_change"]
@@ -812,6 +1006,14 @@ main{{display:grid;grid-template-columns:repeat({2 if old else 1},minmax(0,1fr))
 .review-node{{scroll-margin-top:1rem}}.review-node:target{{outline:2px solid #996e26;outline-offset:3px}}
 .review-node p{{margin:.6rem 0}}.node-section,.node-subsection,.node-subsubsection{{margin-top:1.25rem}}
 .node-theorem{{border-left:3px solid #7b7161;padding:.25rem 1rem;background:#faf9f6}}
+.node-metadata:empty{{display:none}}
+.node-metadata:has(>strong,>sup,>.author-email){{display:inline}}
+.node-metadata>strong::before{{content:"";display:block}}
+.node-metadata>.author-email{{margin-inline-start:.65em;overflow-wrap:anywhere}}
+.node-algorithm{{border-block:1px solid #b7b7ae;padding:.7em 0;overflow-x:auto}}
+.node-algorithm ol{{padding-inline-start:2.25em;margin:.5em 0 0}}
+.node-algorithm .algorithm-note{{list-style:none;margin-inline-start:-2.25em}}
+.node-algorithm li::marker{{font-variant-numeric:tabular-nums;color:#63716c}}
 .theorem-title{{font-weight:700;text-transform:capitalize}}figure{{margin:1rem 0;padding:.8rem;border:1px solid #ddd8cb}}
 figcaption,.table-caption{{font-style:italic}}.asset,.fallback-label{{color:#75531e}}
 .node-table{{overflow-x:auto}}.table-preview{{border-collapse:collapse;margin:.6rem 0;width:max-content;max-width:none}}
@@ -824,10 +1026,17 @@ figcaption,.table-caption{{font-style:italic}}.asset,.fallback-label{{color:#755
 .macro-placeholder{{background:#edf4ed;border-bottom:1px dotted #48734b}}
 @media(max-width:800px){{main{{grid-template-columns:1fr}}.preview-side{{max-height:none}}}}
 '''
-    content = f'''{_side(old, "old", "修改前", diagnostics, figure_assets, extra.get("old", ()), sentence_highlights) if old else ""}{_side(new, "new", "修改后" if old else "当前论文", diagnostics, figure_assets, extra.get("new", ()), sentence_highlights)}'''
+    root_fragments = [] if old is None and not extra.get('new') else None
+    old_side = _side(old, "old", "修改前", diagnostics, figure_assets, extra.get("old", ()), sentence_highlights) if old else ""
+    new_side = _side(new, "new", "修改后" if old else "当前论文", diagnostics, figure_assets,
+                     extra.get("new", ()), sentence_highlights, _fragments=root_fragments)
+    content = f'{old_side}{new_side}'
     from importlib.resources import files
     math_script = files("latex_review").joinpath("math_render.js").read_text(encoding="utf-8")
     math_scripts = ('<script>\n' + math_script + '\n</script>\n'
                     + f'<script async src="{_MATHJAX_URL}" onload="mathDependencyReady()" onerror="mathDependencyFailed()"></script>')
     result = PreviewResult("", tuple(diagnostics), style, content, math_scripts)
-    return replace(result, html=result.compose())
+    composed = result.compose()
+    from .preview_fragments import bind_fragments
+    plan = bind_fragments(composed, root_fragments) if root_fragments is not None else None
+    return replace(result, html=composed, _fragment_plan=plan)

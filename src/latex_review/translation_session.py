@@ -9,7 +9,8 @@ import json
 from pathlib import Path
 from threading import RLock
 
-from .translation import TranslationConfig, TranslationError, TranslationManager, validate_manifest
+from .translation import TranslationConfig, TranslationError, TranslationManager, validate_manifest, _write_cache
+from . import terminology
 
 
 class TranslationSession:
@@ -42,7 +43,45 @@ class TranslationSession:
         if manifest.is_symlink():
             raise ValueError("翻译清单不可为符号链接")
         units = json.loads(manifest.read_text(encoding="utf-8")) if manifest.is_file() else []
-        return TranslationManager(validate_manifest(units), self.config, self.directory)
+        manager = TranslationManager(validate_manifest(units), self.config, self.directory)
+        terminology.overlay(manager, terminology.paper_directory(self.report, self.directory))
+        return manager
+
+    def glossary(self, action, body):
+        self._follow_report()
+        with self.lock:
+            manager = self._available()
+            if action in ("list", "repair"):
+                with manager.lock:
+                    if not manager.active:
+                        manager.terms = terminology.load_rows(manager.term_directory)
+            if action == "list":
+                with manager.lock:
+                    return {"terms": manager.terms, "report": terminology.audit(manager)}
+            if action == "save":
+                rows = terminology.validate(body.get("terms"))
+                with manager.lock:
+                    if any(s["state"] in ("running", "pending") for s in manager.states.values()):
+                        raise TranslationError("请等待翻译完成后再保存术语。")
+                    if body.get("previous") != terminology.load_rows(manager.term_directory):
+                        raise TranslationError("术语表已更新，请刷新预览后重试。")
+                    _write_cache(manager.term_directory / "terms.json", rows)
+                    manager.terms = rows
+                    return {"terms": rows, "report": terminology.audit(manager)}
+            if action == "repair":
+                with manager.lock:
+                    ids = terminology.repair_ids(manager, body.get("source"))
+                    manager.submit(ids, retry=True)
+                    return manager.snapshot()
+            if action != "extract":
+                raise TranslationError("未知术语操作。")
+        # Network work must not hold the session lock or block status polling.
+        rows, usage, duration = terminology.extract(manager.units.values(), manager.config)
+        with self.lock:
+            if self._available() is not manager:
+                raise TranslationError("论文已更新，请重新提取。")
+        from .translation import _usage_counts
+        return {"terms": rows, "usage": _usage_counts({"usage": usage}), "seconds": duration}
 
     def _available(self) -> TranslationManager:
         if self.closed:
@@ -56,7 +95,11 @@ class TranslationSession:
     def submit(self, unit_ids: list[str], *, retry: bool = False) -> None:
         self._follow_report()
         with self.lock:
-            self._available().submit(unit_ids, retry=retry)
+            manager = self._available()
+            with manager.lock:
+                if not manager.active:
+                    manager.terms = terminology.load_rows(manager.term_directory)
+                manager.submit(unit_ids, retry=retry)
 
     def cancel(self) -> None:
         self._follow_report()

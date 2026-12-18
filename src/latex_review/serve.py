@@ -22,6 +22,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from .translation import TranslationConfig, TranslationError
 from .translation_session import TranslationSession
+from . import translation_settings as preferences
 
 
 class ReportHandler(SimpleHTTPRequestHandler):
@@ -81,6 +82,11 @@ class ReportHandler(SimpleHTTPRequestHandler):
             value = manager.snapshot() if manager else {"enabled": False, "states": {}, "results": {},
                 "message": "请在全局或项目配置中设置 [translation] 的接口地址和模型，然后重新启动本机预览服务。"}
             value["token"] = self.server.translation_token
+            value["terminology"] = manager is not None
+            if sys.platform == "darwin":
+                value["settings"] = preferences.settings(manager.config if manager else None)
+                if not manager:
+                    value["message"] = "请打开翻译设置，填写接口地址、密钥和模型。"
             self._json(value)
         elif path == "/api/translation/export":
             from .delivery import publication_html, single_file_html
@@ -110,8 +116,6 @@ class ReportHandler(SimpleHTTPRequestHandler):
                 or self.headers.get("Content-Type", "").split(";")[0] != "application/json"):
             return self._json({"message": "翻译请求校验失败，请重新打开报告"}, 403)
         manager = self.server.translation
-        if manager is None:
-            return self._json({"message": "尚未配置翻译接口，请配置后重新启动服务"}, 400)
         try:
             size = int(self.headers.get("Content-Length", "0"))
             if not 0 < size <= 128 * 1024:
@@ -120,6 +124,34 @@ class ReportHandler(SimpleHTTPRequestHandler):
             if not isinstance(body, dict):
                 raise ValueError("请求须为对象")
             path = urlsplit(self.path).path
+            if sys.platform == "darwin" and path in ("/api/translation/settings", "/api/translation/models"):
+                if not all(isinstance(v, str) for v in body.values()):
+                    raise ValueError()
+                key = body.pop("api_key", "").strip()
+                if key and (not key.isascii() or not key.isprintable()):
+                    raise TranslationError("API Key 格式无效。")
+                if path.endswith("/models"):
+                    return self._json({"models": preferences.models(body, key)})
+                with self.server.settings_lock:
+                    previous = self.server.translation
+                    config = preferences.configured(body, previous.config if previous else None)
+                    replacement = self.server.new_translation(config)
+                    try:
+                        preferences.save_preferences(config, key)
+                    except Exception:
+                        replacement.close()
+                        raise
+                    self.server.translation = replacement
+                    if previous:
+                        previous.close()
+                    return self._json(replacement.snapshot())
+            if manager is None:
+                return self._json({"message": "尚未配置翻译接口，请配置后重新启动服务"}, 400)
+            if path == "/api/translation/terms":
+                try:
+                    return self._json(manager.glossary(body.get("action"), body))
+                except OSError:
+                    raise TranslationError("无法读写论文术语表。") from None
             if path == "/api/translation/start":
                 if not isinstance(body.get("retry", False), bool):
                     raise ValueError("重试标记须为布尔值")
@@ -307,17 +339,24 @@ def create_server(directory: Path, port: int = 0, *, translation_config: Transla
     entry = root / "report.html"
     if not root.is_dir() or not entry.is_file() or not entry.resolve().is_relative_to(root):
         raise ValueError("报告目录必须包含目录内的 report.html 文件")
-    if translation_config:
-        cache_directory = (cache_directory or root.parent / "translation-cache").expanduser().absolute()
-        if (cache_directory == root or cache_directory in root.parents or root in cache_directory.parents
-                or any(p.is_symlink() for p in (cache_directory, *cache_directory.parents))):
+
+    def new_translation(config):
+        cache = (cache_directory or root.parent / "translation-cache").expanduser().absolute()
+        if (cache == root or cache in root.parents or root in cache.parents
+                or any(p.is_symlink() for p in (cache, *cache.parents))):
             raise ValueError("翻译缓存目录须独立于报告目录，且不可包含符号链接")
+        return TranslationSession(root, config, cache)
+
+    if sys.platform == "darwin":
+        translation_config = preferences.load_preferences(translation_config)
     server = ReportServer(("127.0.0.1", port), partial(ReportHandler, directory=str(root)))
+    server.new_translation = new_translation
+    server.settings_lock = RLock()
     server.translation_token = secrets.token_urlsafe(32)
     server.annotation_project_root = annotation_project_root
     try:
         if translation_config:
-            server.translation = TranslationSession(root, translation_config, cache_directory)
+            server.translation = new_translation(translation_config)
     except Exception:
         server.server_close()
         raise

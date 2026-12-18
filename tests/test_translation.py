@@ -3,6 +3,7 @@
 from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from io import BytesIO
+import errno
 import json
 import os
 from pathlib import Path
@@ -81,6 +82,13 @@ def provider(monkeypatch):
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
             pass
+
+        def do_GET(self):
+            if self.path != "/v1/models" or self.headers.get("Authorization") != "Bearer mock-secret":
+                return self.send_error(403)
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b'{"data":[{"id":"model-B"},{"id":"model-A"}]}')
 
         def do_POST(self):
             data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
@@ -163,13 +171,14 @@ def test_configuration_validation_and_cache_invalidation(tmp_path, translation_r
     path.write_text('[translation]\nbase_url="https://example.com/v1"\nmodel="custom"\n'
                     '[translation.glossary]\noperator="算子"\n')
     config = TranslationConfig.from_mapping(_config(path, True)["translation"])
-    assert config.concurrency == 8 and config.timeout == 60 and config.max_retries == 2
+    assert config.concurrency == 128 and config.timeout == 60 and config.max_retries == 2
     unit = translation_report[1][0]
     key = cache_key(unit, config)
     assert key == cache_key(unit, replace(config, concurrency=4, timeout=30))
     assert key != cache_key(unit, replace(config, model="other"))
     assert key != cache_key(unit, replace(config, glossary={"operator": "运算子"}))
-    for value in ({"concurrency": True}, {"timeout": 0}, {"api_key": "secret"},
+    assert TranslationConfig.from_mapping({**_config(path, True)["translation"], "concurrency": 128}).concurrency == 128
+    for value in ({"concurrency": True}, {"concurrency": 129}, {"timeout": 0}, {"api_key": "secret"},
                   {"base_url": "https://user:password@example.com"}, {"glossary": {"a": 1}}):
         with pytest.raises(ValueError):
             TranslationConfig.from_mapping({"base_url": config.base_url, "model": config.model, **value})
@@ -525,7 +534,7 @@ def test_browser_translation_inline_controls_highlights_and_static_export(provid
             assert len(calls) == 2
             assert '本次接口输入缓存 64.0%' in page.locator('#translation-status').inner_text()
             assert page.locator('#translation-status').is_hidden()
-            assert page.locator('.reading-options .control-field').count() == 3
+            assert page.locator('.reading-options .control-field:visible').count() == 3
             controls = page.locator('.report-controls').bounding_box()
             assert controls['height'] < 100
             new_block = page.locator('.preview-side[data-side="new"] > .paper-body .translation-block')
@@ -903,7 +912,19 @@ def test_preview_exits_promptly_with_translation_in_flight(provider, translation
         from latex_review import local_client
         local_client.stop()
         from urllib.parse import urlsplit
-        with create_server(report.directory, urlsplit(base).port):
+        # stop() observes entry /health becoming unavailable, not completion
+        # of the manager's asynchronous owned-worker cleanup. Preserve the
+        # immediate CLI-detach deadline above, but allow bounded port release.
+        deadline = time.monotonic() + 10
+        while True:
+            try:
+                rebound = create_server(report.directory, urlsplit(base).port)
+                break
+            except OSError as error:
+                if error.errno != errno.EADDRINUSE or time.monotonic() >= deadline:
+                    raise
+                time.sleep(.02)
+        with rebound:
             pass
     finally:
         gate.set()
@@ -966,3 +987,18 @@ def test_manifest_uses_unique_tokens_across_sentences_and_rejects_transfer(tmp_p
     payload['sentences'][1]['text'] = tokens[0]
     with pytest.raises(TranslationError):
         validate_translation(unit, payload)
+
+
+def test_unsupported_reasoning_effort(provider, translation_report, monkeypatch):
+    config = replace(provider[0], reasoning_effort="none")
+    response = {"error": {"param": "reasoning_effort", "code": "unsupported_value",
+                "message": "private note. Supported values are: 'low', 'medium', 'high', and 'xhigh'."}}
+
+    class Opener:
+        def open(self, request, timeout):
+            raise HTTPError(request.full_url, 400, "", {}, BytesIO(json.dumps(response).encode()))
+
+    monkeypatch.setattr(translation_module, "build_opener", lambda handler: Opener())
+    with pytest.raises(TranslationError, match="400.*none.*low、medium、high、xhigh") as error:
+        request_translation(translation_report[1][0], config, Event())
+    assert "private note" not in str(error.value)

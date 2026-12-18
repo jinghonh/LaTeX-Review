@@ -19,6 +19,18 @@ from .latex_commands import MATH_COMMANDS, REFERENCE_COMMANDS, TEXT_COMMANDS
 
 _COMMAND = re.compile(r"\\([A-Za-z@]+|.)")
 _ENV = re.compile(r"\\(begin|end)\s*\{([^{}\s]+)\}")
+_BLANK = re.compile(r"(?:[ \t]*\r?\n){2,}")
+_SCAN_EVENT = re.compile(r"[\\${]|(?:[ \t]*\r?\n){2,}")
+_INLINE_EVENT = re.compile(r"[\\$]")
+_DOCUMENT_CLASS = re.compile(r"\\documentclass(?:\s*\[[^\]]*\])?\s*\{([^{}]+)\}")
+_LAYOUT = re.compile(
+    r"\\(?:(?:club|widow|displaywidow)penalty\s*=?\s*[+-]?\d+|FloatBarrier(?![A-Za-z@]))")
+_CAS_LAYOUT = re.compile(
+    r"\\(?:let\s*\\printorcid\s*\\relax\b|ExplSyntax(?:On|Off)\b|printcredits\b"
+    r"|(?:tnotemark|cormark)\s*\[[^\]]*\]"
+    r"|keys_set:nn\s*\{\s*stm\s*/\s*mktitle\s*\}\s*\{[^{}]*\}"
+    r"|box_gset_wd:Nn\s*\\g_stm_key_box\s*\{[^{}]*\})")
+_CAS_FIELDS = {"shorttitle", "shortauthors", "tnotetext", "credit", "ead", "affiliation", "cortext"}
 _HEADING = {"part": 0, "chapter": 1, "section": 2, "subsection": 3, "subsubsection": 4}
 _MATH_ENV = {"equation", "equation*", "align", "align*", "alignat", "alignat*", "flalign", "flalign*", "gather", "gather*", "multline", "multline*", "displaymath", "math"}
 _NUMBERING_COMMANDS = {'appendix': 0, 'setcounter': 2, 'addtocounter': 2, 'stepcounter': 1,
@@ -34,7 +46,7 @@ _SAFE_COMMANDS = {
     "documentclass", "usepackage", "begin", "end", "label", *REFERENCE_COMMANDS, *CITATION_COMMANDS,
     "includegraphics", "caption", "centering", "item", "bibitem", "bibliography", "bibliographystyle", "addbibresource", "printbibliography",
     "tag", "notag", "nonumber",
-    "input", "include", "graphicspath", "textbf", "textit", "emph", "texttt", "underline", "footnote", "url", "href", "hfill",
+    "input", "include", "externaldocument", "graphicspath", "textbf", "textit", "emph", "texttt", "underline", "footnote", "url", "href", "hfill",
     "small", "large", "Large", "normalsize", "itshape", "bfseries", "textsc", "noindent", "newline", "newpage", "clearpage",
     "maketitle", "title", "author", "date", "abstract", "thanks", "today", "and", "quad", "qquad", "ldots", "cdots",
     "newcommand", "renewcommand", "providecommand", "DeclareRobustCommand", "newenvironment", "renewenvironment", "provideenvironment",
@@ -68,6 +80,11 @@ class ParsedProject:
     compiled_numbering: dict = field(default_factory=dict, repr=False, compare=False)
 
     @cached_property
+    def document_class(self) -> str:
+        match = _DOCUMENT_CLASS.search(_masked(self.expanded.text))
+        return match.group(1) if match else ""
+
+    @cached_property
     def numbering(self):
         from .numbering import resolve_numbering
         return resolve_numbering(self, self.compiled_numbering)
@@ -82,25 +99,27 @@ class ParsedProject:
 
 def _masked(text: str) -> str:
     """屏蔽注释，保留全部字符下标；转义百分号不开始注释。"""
+    if "%" not in text:
+        return text
     chars = list(text)
     i = 0
     while i < len(text):
-        if text[i] == "%":
-            backslashes = 0
-            k = i - 1
-            while k >= 0 and text[k] == "\\":
-                backslashes += 1
-                k -= 1
-            if backslashes % 2:
-                i += 1
-                continue
-            j = i
-            while j < len(text) and text[j] not in "\r\n":
-                chars[j] = " "
-                j += 1
-            i = j
-        else:
+        i = text.find("%", i)
+        if i < 0:
+            break
+        backslashes = 0
+        k = i - 1
+        while k >= 0 and text[k] == "\\":
+            backslashes += 1
+            k -= 1
+        if backslashes % 2:
             i += 1
+            continue
+        j = i
+        while j < len(text) and text[j] not in "\r\n":
+            chars[j] = " "
+            j += 1
+        i = j
     return "".join(chars)
 
 
@@ -273,12 +292,31 @@ class _quiet_plastex(logging.Filter):
 class _Builder:
     def __init__(self, project: ExpandedProject, unknown: set[str], theorem_envs: set[str]):
         self.project, self.text, self.mask = project, project.text, _masked(project.text)
+        document_class = _DOCUMENT_CLASS.search(self.mask)
+        self.cas = bool(document_class and document_class.group(1) == "cas-sc")
         self.unknown, self.theorem_envs = unknown, theorem_envs
         self.items: dict[str, dict] = {}
         self.order: list[str] = []
         self.counts: dict[str, int] = {}
         self.diagnostics: list[Diagnostic] = []
         self.sections: list[tuple[int, str, str]] = []
+
+    def _supported_fragment(self, start: int, end: int, parent: str | None) -> bool:
+        # Keep the original fallback node IDs and spans for existing review anchors.
+        raw = self.mask[start:end]
+        if re.fullmatch(r"\\begin\{quote\}.*?\\end\{quote\}", raw, re.S):
+            return True
+        if not parent:
+            return False
+        owner = self.items[parent]
+        if raw.startswith(r"\texorpdfstring{") or (
+                owner["kind"] in {"figure", "table"} and raw in {r"\captionof{figure}", r"\captionof{table}"}):
+            second = _argument(self.mask, end)
+            return bool(second and second[0] <= owner["end"])
+        if owner["kind"] == "table":
+            return raw == r"\addlinespace" or (raw == r"\arraystretch" and
+                    bool(re.search(r"\\renewcommand\s*\{\s*$", self.mask[owner["start"]:start])))
+        return False
 
     def add(self, kind: str, start: int, end: int, parent: str | None, *, title: str = "", stable_label: str = "") -> str:
         raw = self.text[start:end]
@@ -301,7 +339,7 @@ class _Builder:
         local: list[Diagnostic] = []
         if location.confidence < 1:
             local.append(_diagnostic("low_confidence_source", "结构来源位置不确定；已保留全部原文片段", location, self.project.source.side))
-        if kind == "fallback":
+        if kind == "fallback" and not self._supported_fragment(start, end, parent):
             local.append(_diagnostic("unknown_latex", "未知或无法解析的 LaTeX 已保留原文", location, self.project.source.side))
         if kind == "inline_math" and any(match.group(1) in self.unknown and match.group(1) not in _SAFE_COMMANDS
                                           for match in _COMMAND.finditer(_masked(raw))):
@@ -318,6 +356,10 @@ class _Builder:
     def _inline(self, parent: str, start: int, end: int) -> None:
         i = start
         while i < end:
+            event = _INLINE_EVENT.search(self.mask, i, end)
+            if event is None:
+                return
+            i = event.start()
             if self.mask.startswith("\\(", i):
                 close = self.mask.find("\\)", i + 2, end)
                 if close >= 0:
@@ -356,7 +398,7 @@ class _Builder:
             start += 1
         while end > start and self.mask[end - 1].isspace():
             end -= 1
-        if re.fullmatch(r"\\(?:FloatBarrier|par|newpage|clearpage)\s*", self.mask[start:end]):
+        if re.fullmatch(r"\\(?:par|newpage|clearpage)\s*", self.mask[start:end]):
             return
         if self.mask[start:end].strip():
             node = self.add("paragraph", start, end, parent)
@@ -392,12 +434,13 @@ class _Builder:
             self.scan(start, end, parent, sections=False)
 
     def _unknown_children(self, parent: str, start: int, end: int) -> None:
+        layout = {"figure": {"textheight"}, "table": {"extracolsep", "fill", "makebox"}}.get(self.items[parent]["kind"], ())
         i = start
         while i < end:
             command = _COMMAND.match(self.mask, i)
             if command:
                 name = command.group(1)
-                if name in self.unknown and name not in _SAFE_COMMANDS:
+                if name in self.unknown and name not in _SAFE_COMMANDS and name not in layout:
                     arg = _argument(self.mask, command.end())
                     finish = arg[0] if arg else command.end()
                     occupied = any(self.items[child]["start"] <= i < self.items[child]["end"]
@@ -426,11 +469,17 @@ class _Builder:
              frontmatter: bool = False) -> None:
         i, pending = start, start
         while i < end:
-            blank = re.match(r"(?:[ \t]*\r?\n){2,}", self.mask[i:end])
+            # Only these events can affect scan state. Search the existing
+            # buffer directly: suffix slicing per ordinary character is O(n²).
+            event = _SCAN_EVENT.search(self.mask, i, end)
+            if event is None:
+                break
+            i = event.start()
+            blank = _BLANK.match(self.mask, i, end)
             if blank:
                 if not frontmatter:
                     self._flush(pending, i, parent)
-                i += blank.end()
+                i = blank.end()
                 pending = i
                 continue
             env = _ENV.match(self.mask, i)
@@ -452,6 +501,7 @@ class _Builder:
                             "keywords" if name in {"keyword", "keywords"} else
                             "equation" if name in _MATH_ENV | _MATH_ARRAY_ENV else "list" if name in _LIST_ENV else
                             "figure" if name in _FIGURE_ENV else "table" if name in _TABLE_ENV else
+                            "algorithm" if name == "algorithm" and r"\begin{algorithmic}" in self.mask[env.end():extent[0]] else
                             "bibliography" if name == "thebibliography" else "theorem" if name in self.theorem_envs else
                             "fallback" if name in self.unknown else "environment")
                     node = self.add(kind, i, extent[1], parent)
@@ -500,10 +550,14 @@ class _Builder:
             command = _COMMAND.match(self.mask, i)
             if command:
                 name = command.group(1)
-                if name == "maketitle":
+                layout = _LAYOUT.match(self.mask, i, end)
+                if self.cas and not layout:
+                    layout = _CAS_LAYOUT.match(self.mask, i, end)
+                if name == "maketitle" or layout:
                     self._flush(pending, i, parent)
-                    self.add("metadata", i, command.end(), parent)
-                    i = pending = command.end()
+                    finish = layout.end() if layout else command.end()
+                    self.add("metadata", i, finish, parent)
+                    i = pending = finish
                     continue
                 if name in _NUMBERING_COMMANDS:
                     self._flush(pending, i, parent)
@@ -525,9 +579,15 @@ class _Builder:
                         self.add('metadata', i, body[0], parent)
                         i = pending = body[0]
                         continue
-                if name in {"title", "author", "date"} or (frontmatter and name in {"affiliation", "address", "ead", "corref", "cortext", "fnref", "fntext", "journal"}):
+                if (name in {"title", "author", "date", "Needspace", "hypersetup"}
+                        or (self.cas and name in _CAS_FIELDS)
+                        or (frontmatter and name in {"affiliation", "address", "ead", "corref", "cortext", "fnref", "fntext", "journal"})):
                     arg = _argument(self.mask, command.end())
                     finish = arg[0] if arg else command.end()
+                    if self.cas and name == "author" and arg:
+                        options = re.compile(r"\s*\[[^\]]*\]").match(self.mask, finish, end)
+                        if options:
+                            finish = options.end()
                     if not frontmatter:
                         self._flush(pending, i, parent)
                     node = self.add("metadata", i, finish, parent)
@@ -603,7 +663,11 @@ class _Builder:
             nodes.append(ParsedNode(review, item["start"], item["end"], item["origins"], item["labels"],
                                     item["citations"], item["references"], item["assets"], tuple(attached)))
             for label in item["labels"]:
-                labels.setdefault(label, node_id)
+                # The theorem's raw span includes its equations. Link each equation to itself.
+                if item["kind"] == "equation" and item["parent"] and labels.get(label) == item["parent"]:
+                    labels[label] = node_id
+                else:
+                    labels.setdefault(label, node_id)
         return ParsedProject(self.project, tuple(nodes), tuple(self.diagnostics), labels)
 
 
