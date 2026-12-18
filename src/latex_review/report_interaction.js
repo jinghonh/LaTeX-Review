@@ -903,8 +903,12 @@
       document.body.classList.toggle('margin-notes', marginNotes);
       const main = document.querySelector('main');
       main.style.setProperty('--note-width', Math.min(520, Math.floor(availableWidth * .42)) + 'px');
-      main.style.setProperty('--margin-overflow', '0px');
-      if (!marginNotes) return;
+      if (!marginNotes) {
+        main.style.removeProperty('--margin-overflow');
+        return;
+      }
+      // Keep the previous space during measurement. Collapsing it briefly clamps
+      // the scroll position when an expanded note extends past the last paragraph.
       const paper = panels.new.getBoundingClientRect();
       let bottom = paper.top;
       window.reviewAnnotationMargin?.arrange();

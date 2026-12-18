@@ -49,6 +49,8 @@
   let content=null,snapshot={threads:[],revision:0},ready=false,active=null,pending=null,busy=false,adapter=null,readGeneration=0;
   const drafts={};
   const panel=el('details',null,'annotation-overview'); panel.id='annotation-overview'; panel.append(el('summary','批注'));
+  const iconTemplate=document.getElementById('annotation-icon');
+  if(iconTemplate)panel.firstElementChild.prepend(iconTemplate.content.cloneNode(true));
   let scope=null;
   const heading=el('div',null,'annotation-panel-heading');
   heading.append(el('h2','批注'),button('关闭',()=>{remember();panel.open=false;}));panel.append(heading);

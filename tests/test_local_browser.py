@@ -1,12 +1,12 @@
 """Real browser verification of the resident entry and stable paper links."""
 import os
-from importlib.resources import files
 from pathlib import Path
 
 from playwright.sync_api import sync_playwright, expect
 
 from latex_review import local_client
 from latex_review.live import prepare_request
+from latex_review.ui import local_template
 from test_local_core import paper, diff_request
 from test_local_workbench import stopped
 
@@ -75,7 +75,7 @@ def test_report_history_shows_background_import_progress():
             def respond(route):
                 path = route.request.url.removeprefix('http://workbench.test')
                 if path == '/':
-                    route.fulfill(content_type='text/html', body=files('latex_review').joinpath('local_dashboard.html').read_text())
+                    route.fulfill(content_type='text/html', body=local_template('local_dashboard.html'))
                 elif path == '/api/v1/papers':
                     route.fulfill(json={'papers': papers})
                 elif path == '/api/v1/history/operations':
@@ -88,6 +88,10 @@ def test_report_history_shows_background_import_progress():
             page.route('http://workbench.test/**', respond)
             page.goto('http://workbench.test/')
             expect(page.locator('.paper')).to_have_count(5)
+            expect(page.locator('.paper-icon svg')).to_have_count(5)
+            expect(page.locator('nav [aria-current="page"] svg')).to_be_visible()
+            page.locator('#theme').click()
+            expect(page.locator('#theme svg')).to_be_visible()
             page.locator('[data-view="reports"]').click()
             expect(page.locator('#view-caption')).to_contain_text('首次导入：等待 1 篇 · 正在导入 1 篇')
             expect(page.locator('#papers')).to_contain_text('正在导入现有报告')

@@ -7,7 +7,6 @@ from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from http.client import HTTPConnection
 
-from importlib.resources import files
 import json
 import logging
 import mimetypes
@@ -27,6 +26,7 @@ from urllib.parse import unquote, urlsplit
 from urllib.request import urlopen
 import uuid
 
+from .ui import local_template
 from .identity import identity_hash, paper_identity
 from .local_client import child_environment
 from .local_paths import state_directory
@@ -909,7 +909,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send({'message': str(exc)}, getattr(exc, 'status', 400))
 
     def dashboard(self):
-        html = files('latex_review').joinpath('local_dashboard.html').read_text(encoding='utf-8')
+        html = local_template('local_dashboard.html')
         html = html.replace('__TOKEN__', self.server.token)
         self.send(html, content_type='text/html; charset=utf-8')
 
@@ -941,7 +941,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def report_frame(self, paper_id, kind, snapshot):
         worker_base = f"/papers/{paper_id}/{kind}/worker"
-        html = files('latex_review').joinpath('local_report.html').read_text(encoding='utf-8')
+        html = local_template('local_report.html')
         html = (html.replace('__WORKER_BASE__', worker_base)
                 .replace('__PAPER_ID__', paper_id)
                 .replace('__KIND__', kind)

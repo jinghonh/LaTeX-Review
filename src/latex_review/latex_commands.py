@@ -19,7 +19,8 @@ MATH_COMMANDS = frozenset({
     "downarrow", "uparrow", "to", "not", "mid", "vert", "lvert", "rvert", "lVert", "rVert",
     "displaystyle", "textstyle", "scriptstyle", "scriptscriptstyle", "limits", "nolimits", "substack",
     "varsigma", "varpi", "iota", "tanh", "allowbreak", "bullet", "odot", "oplus", "bigoplus", "mathop",
-    "quad", "qquad", "ldots", "cdots", "dots", "vdots", "ddots", "hspace", "phantom", "star",
+    "quad", "qquad", "ldots", "cdots", "dots", "vdots", "ddots", "hspace", "phantom", "vphantom", "star",
+    "subsetneq", "gets",
 })
 
 TEXT_COMMANDS = frozenset({

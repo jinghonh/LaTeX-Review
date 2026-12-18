@@ -5,12 +5,19 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>__TITLE__ · LaTeX Review</title>
 <style>
-html,body{margin:0;width:100%;height:100%;overflow:hidden}
-body{display:flex;flex-direction:column}nav{padding:8px 14px;font:14px system-ui;background:#f3f2ed;border-bottom:1px solid #dddfd6;display:flex;flex-shrink:0}nav a{display:inline-flex;align-items:center;gap:6px;padding:6px 12px;color:#32634f;background:#fffefa;border:1px solid #dddfd6;border-radius:6px;text-decoration:none}nav a:hover{background:#e9ede6}nav a:focus-visible{outline:2px solid #32634f;outline-offset:3px}iframe{display:block;width:100%;flex:1;min-height:0;border:0}
+/* ui.css */
+html,body { margin:0; width:100%; height:100%; overflow:hidden; }
+body { display:flex; flex-direction:column; }
+nav { display:flex; align-items:center; gap:12px; padding:8px 20px; background:var(--surface); border-bottom:1px solid var(--line); font:13px/1.5 var(--ui); color:var(--muted); }
+nav a { display:inline-flex; align-items:center; gap:7px; padding:4px 8px; color:var(--accent); border-radius:6px; text-decoration:none; }
+nav a:hover { background:var(--accent-soft); }
+nav a:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+nav span { border-left:1px solid var(--line); padding-left:16px; }
+iframe { display:block; width:100%; flex:1; min-height:0; border:0; }
 </style>
 </head>
 <body>
-<nav aria-label="工作空间导航"><a href="/"><span aria-hidden="true">←</span>返回工作空间</a></nav>
+<nav aria-label="工作空间导航"><a href="/"><!--icon:arrow-left-->返回工作空间</a><span>__TITLE__</span></nav>
 <iframe title="__TITLE__" src="__WORKER_BASE__/report.html" referrerpolicy="no-referrer"></iframe>
 <script>
 const generation=__GENERATION__;

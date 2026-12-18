@@ -126,15 +126,19 @@ def test_sync_navigation_and_reload_use_shared_scroll(long_comparison, browser_p
     assert page.locator('.report-supplement').first.is_visible()
 
 
-def test_shared_scroll_resize_keeps_reading_position(long_comparison, browser_page):
+@pytest.mark.parametrize('target', ['.node-paragraph', '.node-paragraph:visible'], ids=['initial', 'scrolled'])
+def test_shared_scroll_resize_keeps_reading_position(long_comparison, browser_page, target):
     page = browser_page
     page.goto(long_comparison.html.as_uri())
     page.locator('#layout-mode').select_option('compare')
     page.locator('#sync-scroll').check()
     settle(page)
-    page.locator('.preview-side[data-side="new"] .node-paragraph').nth(5).evaluate(
+    # The unfiltered selector can pick a hidden copy inside an inline diff.
+    page.locator(f'.preview-side[data-side="new"] {target}').nth(5).evaluate(
         'p => p.scrollIntoView({block: "center"})')
     settle(page)
+    if target.endswith(':visible'):
+        assert position(page)['shared'] > 0
     # Capture the same character used by the reading-position helper.
     page.evaluate('''() => {
       const main = document.querySelector('main'), paper = document.querySelector('.preview-side[data-side="new"]');

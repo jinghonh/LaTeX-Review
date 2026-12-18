@@ -44,7 +44,7 @@ def _roman(value: int) -> str:
 
 class _Counters:
     def __init__(self, book: bool):
-        self.values = dict.fromkeys((*_HEADINGS, 'paragraph', 'subparagraph', 'figure', 'table', 'equation'), 0)
+        self.values = dict.fromkeys((*_HEADINGS, 'paragraph', 'subparagraph', 'figure', 'table', 'equation', 'algorithm'), 0)
         self.values['secnumdepth'] = 2 if book else 3
         self.formats = {name: r'\arabic{' + name + '}' for name in self.values}
         self.formats['part'] = r'\Roman{part}'
@@ -168,18 +168,22 @@ def _rows(raw: str) -> list[tuple[int, int]]:
 def resolve_numbering(project: ParsedProject, metadata: dict | None = None) -> Numbering:
     result = Numbering()
     text = _masked(project.expanded.text)
-    class_match = re.search(r'\\documentclass(?:\[[^\]]*\])?\s*\{([^{}]+)\}', text)
-    book = bool(class_match and class_match.group(1) in {'book', 'report', 'scrbook', 'scrreprt', 'memoir'})
+    book = project.document_class in {'book', 'report', 'scrbook', 'scrreprt', 'memoir'}
     counters = _Counters(book)
-    if class_match and class_match.group(1) not in {'article', 'book', 'report'}:
+    # cas-sc loads article and keeps its heading, equation and float counters.
+    if project.document_class not in {'', 'article', 'book', 'report', 'cas-sc'}:
         # A custom class can redefine every printed counter; do not guess article defaults.
-        for name in (*_HEADINGS, 'figure', 'table', 'equation'):
+        for name in (*_HEADINGS, 'figure', 'table', 'equation', 'algorithm'):
             counters.formats[name] = r'\unknown'
     metadata = metadata or {}
     compiled = {key: _ungroup(value) for key, value in {**_compiled_labels(project), **metadata.get('labels', {})}.items()}
     nodes = {node.expanded_start: node for node in project.nodes
-             if node.review.type in {*_HEADINGS, 'equation'}}
-    floats = [node for node in project.nodes if node.review.type in {'figure', 'table'}]
+             if node.review.type in {*_HEADINGS, 'equation', 'theorem'}}
+    floats = [node for node in project.nodes if node.review.type in {'figure', 'table', 'algorithm'}]
+    # Only plain, independent theorem counters. Shared or section-local counters need aux labels.
+    independent = set(re.findall(r'\\newtheorem\s*\{(\w+)\}\s*\{[^{}]*\}(?!\s*\[)', text))
+    for key in independent:
+        counters.formats[key] = r'\arabic{' + key + '}'
     current = None
     cursor = 0
     subequations = []
@@ -253,6 +257,21 @@ def resolve_numbering(project: ParsedProject, metadata: dict | None = None) -> N
                 cursor = env[0]
                 continue
         node = nodes.get(at)
+        if node and node.review.type == 'theorem':
+            env = _argument(text, cursor)
+            if env:
+                key = env[1]
+                current = None
+                if key in independent:
+                    counters.step(key)
+                    current = counters.number(key)
+                label = re.match(r'\s*\\label\s*\{([^{}]+)\}', text[env[0]:node.expanded_end])
+                if label:
+                    current = compiled.get(label.group(1), current)
+                if current is not None:
+                    assign(node, current)
+                cursor = env[0]
+            continue
         if node and node.review.type == 'equation':
             equation(node)
             cursor = node.expanded_end

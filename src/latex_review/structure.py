@@ -22,6 +22,15 @@ _ENV = re.compile(r"\\(begin|end)\s*\{([^{}\s]+)\}")
 _BLANK = re.compile(r"(?:[ \t]*\r?\n){2,}")
 _SCAN_EVENT = re.compile(r"[\\${]|(?:[ \t]*\r?\n){2,}")
 _INLINE_EVENT = re.compile(r"[\\$]")
+_DOCUMENT_CLASS = re.compile(r"\\documentclass(?:\s*\[[^\]]*\])?\s*\{([^{}]+)\}")
+_LAYOUT = re.compile(
+    r"\\(?:(?:club|widow|displaywidow)penalty\s*=?\s*[+-]?\d+|FloatBarrier(?![A-Za-z@]))")
+_CAS_LAYOUT = re.compile(
+    r"\\(?:let\s*\\printorcid\s*\\relax\b|ExplSyntax(?:On|Off)\b|printcredits\b"
+    r"|(?:tnotemark|cormark)\s*\[[^\]]*\]"
+    r"|keys_set:nn\s*\{\s*stm\s*/\s*mktitle\s*\}\s*\{[^{}]*\}"
+    r"|box_gset_wd:Nn\s*\\g_stm_key_box\s*\{[^{}]*\})")
+_CAS_FIELDS = {"shorttitle", "shortauthors", "tnotetext", "credit", "ead", "affiliation", "cortext"}
 _HEADING = {"part": 0, "chapter": 1, "section": 2, "subsection": 3, "subsubsection": 4}
 _MATH_ENV = {"equation", "equation*", "align", "align*", "alignat", "alignat*", "flalign", "flalign*", "gather", "gather*", "multline", "multline*", "displaymath", "math"}
 _NUMBERING_COMMANDS = {'appendix': 0, 'setcounter': 2, 'addtocounter': 2, 'stepcounter': 1,
@@ -69,6 +78,11 @@ class ParsedProject:
     bibliography: dict[str, BibliographyEntry] = field(default_factory=dict)
     macros: dict[str, MacroPlaceholder] = field(default_factory=dict)
     compiled_numbering: dict = field(default_factory=dict, repr=False, compare=False)
+
+    @cached_property
+    def document_class(self) -> str:
+        match = _DOCUMENT_CLASS.search(_masked(self.expanded.text))
+        return match.group(1) if match else ""
 
     @cached_property
     def numbering(self):
@@ -278,6 +292,8 @@ class _quiet_plastex(logging.Filter):
 class _Builder:
     def __init__(self, project: ExpandedProject, unknown: set[str], theorem_envs: set[str]):
         self.project, self.text, self.mask = project, project.text, _masked(project.text)
+        document_class = _DOCUMENT_CLASS.search(self.mask)
+        self.cas = bool(document_class and document_class.group(1) == "cas-sc")
         self.unknown, self.theorem_envs = unknown, theorem_envs
         self.items: dict[str, dict] = {}
         self.order: list[str] = []
@@ -365,7 +381,7 @@ class _Builder:
             start += 1
         while end > start and self.mask[end - 1].isspace():
             end -= 1
-        if re.fullmatch(r"\\(?:FloatBarrier|par|newpage|clearpage)\s*", self.mask[start:end]):
+        if re.fullmatch(r"\\(?:par|newpage|clearpage)\s*", self.mask[start:end]):
             return
         if self.mask[start:end].strip():
             node = self.add("paragraph", start, end, parent)
@@ -401,12 +417,13 @@ class _Builder:
             self.scan(start, end, parent, sections=False)
 
     def _unknown_children(self, parent: str, start: int, end: int) -> None:
+        layout = {"figure": {"textheight"}, "table": {"extracolsep", "fill", "makebox"}}.get(self.items[parent]["kind"], ())
         i = start
         while i < end:
             command = _COMMAND.match(self.mask, i)
             if command:
                 name = command.group(1)
-                if name in self.unknown and name not in _SAFE_COMMANDS:
+                if name in self.unknown and name not in _SAFE_COMMANDS and name not in layout:
                     arg = _argument(self.mask, command.end())
                     finish = arg[0] if arg else command.end()
                     occupied = any(self.items[child]["start"] <= i < self.items[child]["end"]
@@ -467,6 +484,7 @@ class _Builder:
                             "keywords" if name in {"keyword", "keywords"} else
                             "equation" if name in _MATH_ENV | _MATH_ARRAY_ENV else "list" if name in _LIST_ENV else
                             "figure" if name in _FIGURE_ENV else "table" if name in _TABLE_ENV else
+                            "algorithm" if name == "algorithm" and r"\begin{algorithmic}" in self.mask[env.end():extent[0]] else
                             "bibliography" if name == "thebibliography" else "theorem" if name in self.theorem_envs else
                             "fallback" if name in self.unknown else "environment")
                     node = self.add(kind, i, extent[1], parent)
@@ -515,10 +533,14 @@ class _Builder:
             command = _COMMAND.match(self.mask, i)
             if command:
                 name = command.group(1)
-                if name == "maketitle":
+                layout = _LAYOUT.match(self.mask, i, end)
+                if self.cas and not layout:
+                    layout = _CAS_LAYOUT.match(self.mask, i, end)
+                if name == "maketitle" or layout:
                     self._flush(pending, i, parent)
-                    self.add("metadata", i, command.end(), parent)
-                    i = pending = command.end()
+                    finish = layout.end() if layout else command.end()
+                    self.add("metadata", i, finish, parent)
+                    i = pending = finish
                     continue
                 if name in _NUMBERING_COMMANDS:
                     self._flush(pending, i, parent)
@@ -540,9 +562,15 @@ class _Builder:
                         self.add('metadata', i, body[0], parent)
                         i = pending = body[0]
                         continue
-                if name in {"title", "author", "date"} or (frontmatter and name in {"affiliation", "address", "ead", "corref", "cortext", "fnref", "fntext", "journal"}):
+                if (name in {"title", "author", "date", "Needspace", "hypersetup"}
+                        or (self.cas and name in _CAS_FIELDS)
+                        or (frontmatter and name in {"affiliation", "address", "ead", "corref", "cortext", "fnref", "fntext", "journal"})):
                     arg = _argument(self.mask, command.end())
                     finish = arg[0] if arg else command.end()
+                    if self.cas and name == "author" and arg:
+                        options = re.compile(r"\s*\[[^\]]*\]").match(self.mask, finish, end)
+                        if options:
+                            finish = options.end()
                     if not frontmatter:
                         self._flush(pending, i, parent)
                     node = self.add("metadata", i, finish, parent)
@@ -618,7 +646,11 @@ class _Builder:
             nodes.append(ParsedNode(review, item["start"], item["end"], item["origins"], item["labels"],
                                     item["citations"], item["references"], item["assets"], tuple(attached)))
             for label in item["labels"]:
-                labels.setdefault(label, node_id)
+                # The theorem's raw span includes its equations. Link each equation to itself.
+                if item["kind"] == "equation" and item["parent"] and labels.get(label) == item["parent"]:
+                    labels[label] = node_id
+                else:
+                    labels.setdefault(label, node_id)
         return ParsedProject(self.project, tuple(nodes), tuple(self.diagnostics), labels)
 
 

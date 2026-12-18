@@ -4,7 +4,6 @@ from __future__ import annotations
 import argparse
 from hashlib import sha256
 from html import escape
-from importlib.resources import files
 import json
 import os
 from pathlib import Path
@@ -12,6 +11,7 @@ import sys
 from threading import Thread
 import webbrowser
 
+from .ui import icon, report_style
 from .contract import ComparisonSource
 from .preview import render_preview
 from .report import _figure_assets, _pdf_converters
@@ -82,7 +82,6 @@ def build(source: ProjectSource, output: Path, revision: int = 1) -> list[str]:
     messages = [item.message for item in all_diagnostics]
     from .reading import build_reading
     reading = build_reading(project, units, revision=revision)
-    style = files('latex_review').joinpath('report.css').read_text(encoding='utf-8')
     diagnostic_items = ''
     for item in all_diagnostics:
         severity = {'info': '信息', 'warning': '警告', 'error': '错误'}.get(item.severity, item.severity)
@@ -96,20 +95,20 @@ def build(source: ProjectSource, output: Path, revision: int = 1) -> list[str]:
                              + '<strong>' + escape(severity) + '</strong> · <code>'
                              + escape(position) + '</code> · ' + escape(item.message) + '</li>')
     header = f'''<header class="report-header">
-<div class="report-identity"><div class="report-eyebrow"><span class="report-mark">LaTeX</span>
+<div class="report-identity"><div class="report-eyebrow"><span class="report-mark">{icon('book-open-text')}</span>
 <span>论文内容预览</span><span class="report-edition">持续预览</span></div>
-<p class="report-entry">{escape(source.entry)}</p>
+<p class="report-entry">{icon('file-text')} {escape(source.entry)}</p>
 <div class="report-versions"><span class="version-chip version-new"><span>来源</span><strong>当前磁盘论文</strong></span></div></div>
-<details class="report-help"><summary>预览说明</summary><div>
+<details class="report-help"><summary>{icon('info')}预览说明</summary><div>
 <p>内容预览不代表最终编译版式。保存论文后自动更新。</p>{compiled_link}
 <p id="math-status" role="status">正在加载在线公式排版。</p></div></details></header>
 <section class="report-controls live-controls" aria-label="持续预览工具栏">
 <div class="live-toolbar-navigation">
-<details id="live-navigation"><summary>搜索</summary><div class="live-navigation-panel">
+<details id="live-navigation"><summary>{icon('search')}搜索</summary><div class="live-navigation-panel">
 <label for="live-search">搜索当前论文</label><input type="search" id="live-search" placeholder="输入文字">
 <p id="live-search-status" role="status"></p><ol id="live-results"></ol>
 </div></details>
-<a href="#live-diagnostics">预览诊断 · {len(messages)}</a></div>
+<a href="#live-diagnostics">{icon('file-warning')}预览诊断 · {len(messages)}</a></div>
 <div class="live-toolbar-reading">
 {reading.translation_mode}
 {reading.translation_actions}</div>
@@ -119,7 +118,7 @@ def build(source: ProjectSource, output: Path, revision: int = 1) -> list[str]:
                   + str(len(messages)) + '</summary><ul>'
                   + (diagnostic_items or '<li>没有额外诊断。</li>') + '</ul></details>')
     html = preview.compose(
-        title='当前论文持续预览 · ' + source.entry, style=style,
+        title='当前论文持续预览 · ' + source.entry, style=report_style(),
         head=_content_meta_from_serialized(manifest_text.encode('utf-8')), body_class='reading-view live-view',
         before_main=header + reading.section_toggle + reading.section_directory, after_main=supplement,
         scripts_after_math=reading.scripts)

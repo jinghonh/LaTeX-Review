@@ -4,18 +4,45 @@ from html import escape
 from zoneinfo import ZoneInfo
 
 STYLE = '''
-:root{--paper:#f4f0e7;--ink:#222f2b;--muted:#63716a;--line:#d5d9cc;--accent:#205c49}
-*{box-sizing:border-box}body{margin:0;background:var(--paper);color:var(--ink);font-family:"PingFang SC","Noto Sans CJK SC",sans-serif}
-a{color:inherit}main{max-width:1120px;margin:auto;padding:52px 36px 64px}.eyebrow{font:12px "Courier New",monospace;letter-spacing:.18em;color:var(--accent)}
-header{border-bottom:1px solid var(--ink);padding:28px 0 36px;display:flex;justify-content:space-between;gap:24px;align-items:end}
-h1{font-family:"Songti SC","Noto Serif CJK SC",serif;font-size:clamp(32px,5vw,56px);font-weight:500;margin:0 0 14px;letter-spacing:-.04em}p{line-height:1.8;margin:0;color:var(--muted)}
-.badge{font-size:12px;white-space:nowrap;border:1px solid var(--line);border-radius:20px;padding:7px 12px;color:var(--accent)}
-.paper{display:grid;grid-template-columns:64px 1fr auto;gap:28px;padding:36px 0;border-bottom:1px solid var(--line);align-items:start}
-.number{font:24px Georgia,serif;color:#93a297}.paper h2{font:500 26px Georgia,"Songti SC",serif;margin:0 0 10px}.meta{font-size:13px}.primary{background:var(--accent);color:white;padding:12px 20px;text-decoration:none;border-radius:3px;font-size:14px;display:inline-block;transition:background .15s}.primary:hover{background:#153d31}
-a:focus-visible,summary:focus-visible{outline:3px solid #bd7d35;outline-offset:5px}.empty{font-size:13px;padding-top:6px;color:var(--muted)}details{margin-top:20px}summary{cursor:pointer;font-size:13px;color:var(--accent);width:fit-content}.history{list-style:none;padding:0;margin:16px 0 0}.history li{padding:12px 0;border-top:1px solid var(--line);display:flex;gap:20px;justify-content:space-between;font-size:13px}.history span{color:var(--muted);font-family:"Courier New",monospace;font-size:12px}
-footer{display:flex;justify-content:space-between;gap:20px;font-size:12px;color:var(--muted);padding-top:30px}.back{display:inline-block;margin-bottom:32px;font-size:13px;text-underline-offset:5px}
-footer button{border:0;background:none;padding:0;color:var(--accent);font:inherit;cursor:pointer;text-decoration:underline;text-underline-offset:4px}
-@media(max-width:650px){main{padding:28px 20px}header{display:block}.badge{display:inline-block;margin-top:16px}.paper{grid-template-columns:32px 1fr;gap:16px}.action{grid-column:2}.history li{display:block}.history span{display:block;margin-top:7px}footer{display:block}footer span{display:block;margin-bottom:8px}}
+:root { --ink:#1a211e; --muted:#5f6563; --line:#dfe2e0; --accent:#146c55; }
+* { box-sizing:border-box }
+body { margin:0; background:#f7f9f8; color:var(--ink); font:14px/1.6 Inter,-apple-system,"PingFang SC","Noto Sans CJK SC",sans-serif }
+main { max-width:1120px; margin:auto; padding:44px 36px 64px }
+a { color:var(--accent); text-underline-offset:4px }
+.eyebrow { display:flex; align-items:center; gap:10px; font-size:16px; font-weight:600; letter-spacing:-.02em }
+.eyebrow svg { width:32px; height:32px; background:var(--accent); border-radius:8px; padding:6px; color:white }
+header,footer,.history li { display:flex; justify-content:space-between; gap:20px; align-items:center }
+header { padding:36px 0 24px }
+h1,h2,p { margin:0; overflow-wrap:anywhere }
+h1 { font-size:clamp(24px,4vw,32px); letter-spacing:-.03em; margin-bottom:4px }
+p,.empty,footer { color:var(--muted) }
+.badge { font-size:12px; white-space:nowrap; border-radius:6px; padding:5px 10px; color:var(--accent); background:#e6f7ed }
+section { background:white; border:1px solid var(--line); border-radius:8px }
+.paper { display:grid; grid-template-columns:40px minmax(0,1fr) auto; gap:20px; padding:24px; align-items:start }
+.paper+.paper { border-top:1px solid var(--line) }
+.number { display:grid; place-items:center; height:40px; border-radius:7px; font:14px ui-monospace,monospace; color:var(--accent); background:#e6f7ed }
+.paper h2 { font-size:18px; line-height:1.4; margin-bottom:6px }
+.meta,.empty,summary,.history { font-size:13px }
+.primary { background:var(--accent); color:white; padding:9px 14px; text-decoration:none; border-radius:7px; font-size:13px; display:inline-block }
+.primary:hover { background:#1d3b31 }
+:focus-visible { outline:2px solid var(--accent); outline-offset:4px }
+details { margin-top:14px }
+summary { cursor:pointer; color:var(--accent); width:fit-content }
+.history { list-style:none; padding:0; margin:12px 0 0 }
+.history li { padding:10px 0; border-top:1px solid var(--line); flex-wrap:wrap; gap:6px }
+.history span { color:var(--muted); font:12px/1.6 ui-monospace,monospace; overflow-wrap:anywhere }
+footer { font-size:12px; padding-top:20px; flex-wrap:wrap }
+.back { display:inline-block; margin-bottom:20px; font-size:13px }
+footer button { border:0; background:none; padding:0; color:var(--accent); font:inherit; cursor:pointer }
+@media(max-width:650px) {
+  main { padding:24px 16px }
+  header { display:block; padding:22px 0 18px }
+  .badge { display:inline-block; margin-top:12px }
+  .paper { grid-template-columns:32px minmax(0,1fr); gap:12px; padding:18px 14px }
+  .number { height:32px }
+  .action { grid-column:2 }
+  footer { gap:10px }
+}
 '''
 
 
@@ -41,4 +68,4 @@ def render_portal(papers, catalog, selected=None):
     title = papers[selected] if selected else '论文审阅档案'
     intro = '查看最新审阅报告，或回看此前的修改记录。'
     back = '<a class="back" href="/">← 返回论文列表</a>' if selected else ''
-    return f'''<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>{escape(title)} · LaTeX Review</title><style>{STYLE}</style></head><body><main>{back}<div class="eyebrow">LATEX REVIEW / RESEARCH ARCHIVE</div><header><div><h1>{escape(title)}</h1><p>{intro}</p></div><span class="badge">私有审阅空间</span></header><section aria-label="论文报告">{''.join(rows)}</section><footer><span>LaTeX Review</span><span>每篇保留最近 10 次发布 · 时间：北京时间</span><form action="/logout" method="post"><button type="submit">退出登录</button></form></footer></main></body></html>'''
+    return f'''<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>{escape(title)} · LaTeX Review</title><style>{STYLE}</style></head><body><main>{back}<div class="eyebrow"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M12 6Q9 3 2 4v15q7-1 10 2 3-3 10-2V4Q15 3 12 6Zm0 0v15M5 9h4m6 0h4M5 13h4m6 0h4"/></svg>LaTeX Review</div><header><div><h1>{escape(title)}</h1><p>{intro}</p></div><span class="badge">私有审阅空间</span></header><section aria-label="论文报告">{''.join(rows)}</section><footer><span>LaTeX Review</span><span>每篇保留最近 10 次发布 · 时间：北京时间</span><form action="/logout" method="post"><button type="submit">退出登录</button></form></footer></main></body></html>'''

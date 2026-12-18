@@ -140,7 +140,7 @@ def _reference_html(key: str, raw: str, project: ParsedProject, side: str, ancho
     elif raw.startswith(r'\eqref'):
         label = '(' + label + ')'
     elif raw.startswith(r'\autoref'):
-        label = {'figure': 'Figure', 'table': 'Table', 'equation': 'Equation', 'section': 'section',
+        label = {'figure': 'Figure', 'table': 'Table', 'algorithm': 'Algorithm', 'equation': 'Equation', 'section': 'section',
                  'subsection': 'subsection', 'subsubsection': 'subsubsection', 'chapter': 'chapter', 'part': 'part'}.get(node.type, '') + ' ' + label
     # A source-only preview cannot infer page numbers.
     if raw.startswith(r'\pageref'):
@@ -312,6 +312,8 @@ def _dom_html(node: object, project: ParsedProject, side: str, inline: list[Pars
     name = getattr(node, "nodeName", "")
     if name == "#text":
         return _e(str(node))
+    if name in {"&", "%", "_", "#", "$"}:
+        return _e(name)
     if name == "sep":
         return " · "
     if name in {"label", "centering", "hfill", "noindent", "vfill", "footnotesize", "arraybackslash", "bibliographystyle"}:
@@ -536,6 +538,11 @@ def _embedded_fallbacks(children: list[ParsedNode], side: str) -> str:
 
 def _table_cell_html(cell: str, project: ParsedProject, side: str, diagnostics: list[Diagnostic],
                      source: SourceLocation) -> str:
+    box = re.match(r"\s*\\makebox(?![A-Za-z@])", cell)
+    if box:
+        arg = _argument(_masked(cell), box.end())
+        if arg and not cell[arg[0]:].strip():
+            return _table_cell_html(arg[1], project, side, diagnostics, source)
     stacked = re.fullmatch(r"\s*\\(?:makecell|shortstack)(?:\[[^\]]*\])?\s*\{(.*)\}\s*", cell, re.S)
     if stacked:
         return "<br>".join(_table_cell_html(part, project, side, diagnostics, source)
@@ -610,6 +617,95 @@ def _table_preview(node: ParsedNode, project: ParsedProject, side: str,
     return "".join(rendered)
 
 
+def _cas_metadata(node: ParsedNode, project: ParsedProject, side: str, diagnostics: list[Diagnostic]) -> str:
+    raw = _masked(node.review.raw_latex)
+    command = re.match(r"\\([A-Za-z@]+)", raw)
+    if not command:
+        return ""
+    name = command.group(1)
+
+    def inline(value, owner=node):
+        return _inline_html(value, project, side, diagnostics=diagnostics, source=owner.review.source).strip()
+
+    if name == "printcredits":
+        author = ""
+        entries = []
+        for item in project.nodes:
+            if item.expanded_start >= node.expanded_start:
+                break
+            if item.review.type != "metadata":
+                continue
+            text = _masked(item.review.raw_latex)
+            field = re.match(r"\\(author|credit)\b", text)
+            arg = _argument(text, field.end()) if field else None
+            if arg:
+                if field.group(1) == "author":
+                    author = inline(arg[1], item)
+                else:
+                    entries.append(f"<p><strong>{author}</strong> — {inline(arg[1], item)}</p>")
+        return "<h3>CRediT authorship contribution statement</h3>" + "".join(entries) if entries else ""
+    if name == "cormark":
+        return "<sup>*</sup>"
+    if name not in {"author", "ead", "affiliation", "tnotetext", "cortext"}:
+        return ""
+    arg = _argument(raw, command.end())
+    if not arg:
+        return ""
+    value = arg[1]
+    mark = re.match(r"\s*\[([^\]]*)\]", raw[command.end():])
+    index = f"<sup>{_e(mark.group(1))}</sup>" if mark else ""
+    if name == "author":
+        return f"<strong>{inline(value)}</strong>{index}"
+    if name == "ead":
+        return f'<small class="author-email">{_e(value)}</small>'
+    if name == "affiliation":
+        fields = re.split(r",\s*(?=[a-zA-Z]+\s*=)", value)
+        address = ", ".join(inline(re.sub(r"^\s*[a-zA-Z]+\s*=\s*", "", part)) for part in fields)
+        return f"<small>{index} {address}</small>"
+    return "<small>" + ("<sup>*</sup> " if name == "cortext" else "") + inline(value) + "</small>"
+
+
+_ALGORITHM_STEP = re.compile(
+    r"\\(Require|Ensure|Statex|State|Return|While|EndWhile|For|EndFor|If|ElsIf|Else|EndIf)(?![A-Za-z@])", re.I)
+
+
+def _algorithm_html(node: ParsedNode, project: ParsedProject, side: str, diagnostics: list[Diagnostic]) -> str:
+    raw = _masked(node.review.raw_latex)
+    algorithm = re.search(r"\\begin\{algorithmic\}(?:\[[^\]]*\])?(.*?)\\end\{algorithmic\}", raw, re.S)
+    body = algorithm.group(1).strip() if algorithm else ""
+    if not _ALGORITHM_STEP.match(body):
+        diagnostics.append(Diagnostic("preview_fallback", "warning", "无法解析算法步骤，已保留源码",
+                                      source_old=node.review.source if side == "old" else None,
+                                      source_new=node.review.source if side == "new" else None))
+        return f'<pre class="algorithm-source">{_e(node.review.raw_latex)}</pre>'
+    caption = _caption(raw)
+    title = _inline_html(caption[0], project, side, diagnostics=diagnostics, source=node.review.source) if caption else ""
+    heading = _number_prefix(node, project, "Algorithm ") or "Algorithm "
+    labels = {"require": "Input", "ensure": "Output", "return": "Return", "while": "while", "for": "for",
+              "endwhile": "end while", "endfor": "end for", "if": "if", "elsif": "else if", "else": "else", "endif": "end if"}
+    steps = []
+    depth = number = 0
+    matches = list(_ALGORITHM_STEP.finditer(body))
+    for index, match in enumerate(matches):
+        name = match.group(1).lower()
+        text = body[match.end():matches[index + 1].start() if index + 1 < len(matches) else len(body)].strip()
+        if name == "state" and not text:  # \State \Return ...
+            continue
+        if name in {"endwhile", "endfor", "endif", "else", "elsif"}:
+            depth = max(0, depth - 1)
+        if name in {"require", "ensure", "statex"}:
+            attrs = 'class="algorithm-note"'
+        else:
+            number += 1
+            attrs = f'value="{number}"'
+        label = f"<strong>{labels[name]}</strong> " if name in labels else ""
+        content = _inline_html(text, project, side, diagnostics=diagnostics, source=node.review.source)
+        steps.append(f'<li {attrs} style="padding-inline-start:{depth * 1.25:g}em">{label}{content}</li>')
+        if name in {"while", "for", "if", "else", "elsif"}:
+            depth += 1
+    return f'<strong>{heading}{title}</strong><ol>{"".join(steps)}</ol>'
+
+
 def _body(node: ParsedNode, project: ParsedProject, side: str, by_id: dict[str, ParsedNode], diagnostics: list[Diagnostic],
           figure_assets: Mapping[tuple[str, str], str] | None = None,
           sentence_highlights: Mapping[tuple[str, str], frozenset[int]] | None = None) -> str:
@@ -672,7 +768,9 @@ def _body(node: ParsedNode, project: ParsedProject, side: str, by_id: dict[str, 
         title = "摘要" if kind == "abstract" else "关键词"
         return f"<h3>{title}</h3>" + "".join(_render_node(child, project, side, by_id, diagnostics, figure_assets, sentence_highlights) for child in children)
     if kind == "metadata":
-        return ""  # 元数据保留结构与来源，正文阅读内容由后续界面批次处理。
+        return _cas_metadata(node, project, side, diagnostics) if project.document_class == "cas-sc" else ""
+    if kind == "algorithm":
+        return _algorithm_html(node, project, side, diagnostics)
     if kind == "list":
         tag = "ol" if node.review.raw_latex.startswith("\\begin{enumerate}") else "ul"
         return f"<{tag}>" + "".join(_render_node(child, project, side, by_id, diagnostics, figure_assets, sentence_highlights) for child in children) + f"</{tag}>"
@@ -684,7 +782,7 @@ def _body(node: ParsedNode, project: ParsedProject, side: str, by_id: dict[str, 
     if kind == "theorem":
         name = re.match(r"\\begin\{([^{}]+)\}", node.review.raw_latex)
         title = name.group(1) if name else "定理"
-        return f'<p class="theorem-title">{_e(title)}</p>' + "".join(_render_node(child, project, side, by_id, diagnostics, figure_assets, sentence_highlights) for child in children)
+        return f'<p class="theorem-title">{_e(title)} {_number_prefix(node, project)}</p>' + "".join(_render_node(child, project, side, by_id, diagnostics, figure_assets, sentence_highlights) for child in children)
     if kind == "figure":
         caption = _caption(node.review.raw_latex)
         assets = (figure_assets or {}).get((side, node.review.id))
@@ -745,18 +843,6 @@ def _body(node: ParsedNode, project: ParsedProject, side: str, by_id: dict[str, 
         if quote:
             return '<blockquote>' + _inline_html(quote.group(1), project, side, diagnostics=diagnostics,
                                                   source=node.review.source) + '</blockquote>'
-        algorithm = re.search(r"\\begin\{algorithmic\}(?:\[[^\]]*\])?(.*?)\\end\{algorithmic\}", raw, re.S)
-        if raw.startswith(r"\begin{algorithm}") and algorithm:
-            caption = _caption(raw)
-            steps = []
-            for match in re.finditer(r"\\(REQUIRE|ENSURE|STATE|RETURN)(?![A-Za-z@])(.*?)(?=\\(?:REQUIRE|ENSURE|STATE|RETURN)(?![A-Za-z@])|$)", algorithm.group(1), re.S):
-                label = {"REQUIRE": "Input: ", "ENSURE": "Output: ", "STATE": "", "RETURN": "Return: "}[match.group(1)]
-                steps.append('<li>' + label + _inline_html(match.group(2), project, side,
-                                                          diagnostics=diagnostics, source=node.review.source) + '</li>')
-            if steps and re.match(r"\s*\\(?:REQUIRE|ENSURE|STATE|RETURN)(?![A-Za-z@])", algorithm.group(1)):
-                title = _inline_html(caption[0], project, side, diagnostics=diagnostics,
-                                     source=node.review.source) if caption else "Algorithm"
-                return '<p><strong>' + title + '</strong></p><ol>' + "".join(steps) + '</ol>'
         return '<p class="preview-unavailable">此处暂无法预览</p>'
     if kind == "environment":
         return "".join(_render_node(child, project, side, by_id, diagnostics, figure_assets, sentence_highlights) for child in children)
@@ -844,6 +930,14 @@ main{{display:grid;grid-template-columns:repeat({2 if old else 1},minmax(0,1fr))
 .review-node{{scroll-margin-top:1rem}}.review-node:target{{outline:2px solid #996e26;outline-offset:3px}}
 .review-node p{{margin:.6rem 0}}.node-section,.node-subsection,.node-subsubsection{{margin-top:1.25rem}}
 .node-theorem{{border-left:3px solid #7b7161;padding:.25rem 1rem;background:#faf9f6}}
+.node-metadata:empty{{display:none}}
+.node-metadata:has(>strong,>sup,>.author-email){{display:inline}}
+.node-metadata>strong::before{{content:"";display:block}}
+.node-metadata>.author-email{{margin-inline-start:.65em;overflow-wrap:anywhere}}
+.node-algorithm{{border-block:1px solid #b7b7ae;padding:.7em 0;overflow-x:auto}}
+.node-algorithm ol{{padding-inline-start:2.25em;margin:.5em 0 0}}
+.node-algorithm .algorithm-note{{list-style:none;margin-inline-start:-2.25em}}
+.node-algorithm li::marker{{font-variant-numeric:tabular-nums;color:#63716c}}
 .theorem-title{{font-weight:700;text-transform:capitalize}}figure{{margin:1rem 0;padding:.8rem;border:1px solid #ddd8cb}}
 figcaption,.table-caption{{font-style:italic}}.asset,.fallback-label{{color:#75531e}}
 .node-table{{overflow-x:auto}}.table-preview{{border-collapse:collapse;margin:.6rem 0;width:max-content;max-width:none}}

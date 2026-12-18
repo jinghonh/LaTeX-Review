@@ -77,6 +77,8 @@
     if (!paper.getClientRects().length) return null;
     const scroll = scroller(paper), view = viewport(paper, scroll), rect = paper.getBoundingClientRect();
     if (view.bottom <= view.top || rect.bottom < view.top || rect.top > view.bottom) return null;
+    // Opening a rail on startup must not scroll the title off the top.
+    if (scroll === window && window.scrollY === 0) return null;
     const y = view.top + (view.bottom - view.top) * .35;
     const x = Math.max(1, Math.min(innerWidth - 1, rect.left + rect.width * .4));
     let range = textRange(paper, x, y);

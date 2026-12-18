@@ -16,7 +16,7 @@ from .structured_diff import (align_inline_sites, citation_details, equation_det
 from .text_diff import TokenEdit, normalized_text, scan_latex, split_sentences, token_edits
 
 
-_TEXT_TYPES = {"paragraph", "part", "chapter", "section", "subsection", "subsubsection", "keywords"}
+_TEXT_TYPES = {"paragraph", "part", "chapter", "section", "subsection", "subsubsection", "keywords", "algorithm"}
 _VERBATIM_STARTS = (r"\begin{verbatim", r"\begin{Verbatim", r"\begin{lstlisting", r"\begin{minted")
 
 

@@ -251,6 +251,24 @@ def test_unanchored_deletion_does_not_abort_margin_layout(tmp_path, browser_page
     assert_margin_notes_do_not_overlap(page)
 
 
+def test_short_report_keeps_scroll_during_margin_note_layout(sentence_report, browser_page):
+    page = browser_page
+    page.goto(sentence_report.html.as_uri())
+    page.wait_for_function('!window.reviewReadingPosition.isResizing()')
+    positions = page.evaluate("""async () => {
+        document.querySelector('.change-trigger').click();
+        const positions = [scrollY];
+        // ResizeObserver schedules the margin layout on the following frame.
+        for (let frame = 0; frame < 4; frame++) {
+            await new Promise(requestAnimationFrame);
+            positions.push(scrollY);
+        }
+        return positions;
+    }""")
+    assert positions[0] > 0
+    assert max(positions) - min(positions) <= 1
+
+
 def test_underlined_sentence_opens_matching_margin_comparison(sentence_report, browser_page):
     page = browser_page
     errors = []

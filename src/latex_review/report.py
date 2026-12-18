@@ -5,7 +5,6 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass, replace
 from hashlib import sha256
 from html import escape
-from importlib.resources import files
 import json
 import os
 from pathlib import Path
@@ -18,6 +17,7 @@ import subprocess
 import tempfile
 from urllib.parse import quote
 
+from .ui import icon, report_style
 from . import local_tasks
 from .comparison import ComparisonResult
 from .delivery import DeliveryError as ReportPathError, single_file_html as _single_file_html
@@ -490,8 +490,8 @@ def _report_overview(document: ReviewDocument) -> str:
                     f'{sum(change.kind == kind for change in document.changes)}</strong></span>'
                     for kind, label in _KIND_LABELS.items())
     return f'''<div class="report-identity">
-<div class="report-eyebrow"><span class="report-mark" aria-hidden="true">↔</span> 论文修改审阅 <span class="report-edition">版本对照报告</span></div>
-<h1>{_e(name)}</h1><p class="report-entry" title="{_e(document.entry)}">入口 <span>{_e(document.entry)}</span></p>
+<div class="report-eyebrow"><span class="report-mark">{icon('book-open-text')}</span> 论文修改审阅 <span class="report-edition">版本对照报告</span></div>
+<div class="report-title"><h1>{_e(name)}</h1><p class="report-entry" title="{_e(document.entry)}">{icon('file-text')} <span>{_e(document.entry)}</span></p></div>
 <div class="report-versions" aria-label="比较版本">{''.join(sources)}</div>
 <div class="overview-meta" aria-label="审阅概览">{kinds}<span class="overview-translation" id="overview-translation" role="status">正在读取翻译状态</span></div>
 </div>
@@ -502,14 +502,14 @@ def _report_overview(document: ReviewDocument) -> str:
 def _report_controls(change_count: int, reading) -> str:
     return f'''<nav class="report-controls" aria-label="审阅工具">
 <div class="directory-controls">{reading.section_toggle}
-<button type="button" id="toggle-changes" aria-expanded="false" aria-controls="changes-side"><span class="control-icon" aria-hidden="true">☷</span>变更目录 <span class="control-count">{change_count}</span></button></div>
+<button type="button" id="toggle-changes" aria-expanded="false" aria-controls="changes-side">{icon('list-filter')}变更目录 <span class="control-count">{change_count}</span></button></div>
 <div class="reading-options" role="group" aria-label="阅读设置">
 <label class="control-field"><span>阅读范围</span><select id="reading-mode"><option value="full">完整文档</option><option value="context">变更上下文</option></select></label>
 <label class="control-field"><span>对照方式</span><select id="layout-mode"><option value="reading">新稿阅读</option><option value="compare">双稿对照</option></select></label>
 {reading.translation_mode}
 <label class="sync-option"><input type="checkbox" id="sync-scroll"> 同步滚动</label></div>
 <div class="translation-controls" role="group" aria-label="译文操作">{reading.translation_actions}</div>
-<div class="step-controls" role="group" aria-label="变更导航"><span id="current-change" role="status">尚未选择变更</span><div class="step-buttons"><button type="button" id="previous-change" aria-label="上一变更" title="上一处变更（Alt + ↑）"><span aria-hidden="true">↑</span>上一处</button><button type="button" id="next-change" aria-label="下一变更" title="下一处变更（Alt + ↓）">下一处<span aria-hidden="true">↓</span></button></div></div>
+<div class="step-controls" role="group" aria-label="变更导航"><span id="current-change" role="status">尚未选择变更</span><div class="step-buttons"><button type="button" id="previous-change" aria-label="上一变更" title="上一处变更（Alt + ↑）">{icon('arrow-up')}上一处</button><button type="button" id="next-change" aria-label="下一变更" title="下一处变更（Alt + ↓）">下一处{icon('arrow-down')}</button></div></div>
 {reading.translation_status}
 </nav>'''
 
@@ -523,7 +523,6 @@ def _report_html(document: ReviewDocument, preview: PreviewResult, old: ParsedPr
     category_counts = " · ".join(f"{_CATEGORY_LABELS.get(key, key)} {value}" for key, value in counts.category_hits.items())
     anchors = preview.anchors()
     cards = _change_cards(document, anchors, old, new, editor_template, rendering)
-    report_style = files("latex_review").joinpath("report.css").read_text(encoding="utf-8")
     from .translation import build_units
     from .reading import build_reading
     units = translation_units if translation_units is not None else build_units(document, old, new)
@@ -541,11 +540,11 @@ def _report_html(document: ReviewDocument, preview: PreviewResult, old: ParsedPr
         f'<li><strong>{_e(severity_labels.get(item.severity, item.severity))}</strong> · {_e(item.message)}</li>'
         for item in document.diagnostics) or '<li>没有额外诊断。</li>'
     return preview.compose(
-        title='论文修改审阅 · ' + document.entry, style='\n' + report_style + '\n',
+        title='论文修改审阅 · ' + document.entry, style='\n' + report_style() + '\n',
         body_class='reading-view', head=head,
         before_main=f'''<header class="report-header">
 {_report_overview(document)}
-<details class="report-help"><summary>报告说明</summary><div>
+<details class="report-help"><summary>{icon('info')}报告说明</summary><div>
 <p>内容预览供审阅，不代表最终编译版式；来源位置可能为近似值。</p>
 <p>同键文献字段变化单独计入引用主变更，不累计为正文变化。分类命中可重叠。</p>
 <p class="summary-extra">{_e(category_counts)}</p>
@@ -555,7 +554,7 @@ def _report_html(document: ReviewDocument, preview: PreviewResult, old: ParsedPr
 {_report_controls(counts.changes, reading)}
 {reading.section_directory}
 <section class="reader-tools" aria-label="搜索与审阅记录">
-<details id="reader-tools"><summary>搜索与审阅记录 <span id="review-progress" role="status"></span></summary>
+<details id="reader-tools"><summary>{icon('search')}搜索与审阅记录 <span id="review-progress" role="status"></span>{icon('chevron-down')}</summary>
 <div class="reader-grid">
 <div class="reader-search"><label for="report-search">搜索两版全文、引用键和已有译文</label>
 <input type="search" id="report-search" placeholder="输入文字或引用键">
@@ -569,7 +568,7 @@ def _report_html(document: ReviewDocument, preview: PreviewResult, old: ParsedPr
 <p id="review-storage-status" role="status">审阅记录保存在当前浏览器；可导出 JSON 备份。</p>
 </div></div></details></section>
 ''',
-        main_end=f'''<section class="changes-side" aria-label="变更" id="changes-side"><div class="directory-heading"><h2>变更目录</h2><button type="button" id="close-changes" aria-label="收起变更目录">收起</button></div>
+        main_end=f'''<section class="changes-side" aria-label="变更" id="changes-side"><div class="directory-heading">{icon('list-filter')}<h2>变更目录</h2><button type="button" id="close-changes" aria-label="收起变更目录">收起</button></div>
 <div class="filters"><label>操作 <select id="kind-filter"><option value="all">全部</option><option value="added">新增</option><option value="removed">删除</option><option value="modified">修改</option><option value="moved">移动</option></select></label>
 <label>类别 <select id="category-filter"><option value="all">全部</option><option value="text">正文</option><option value="equation">公式</option><option value="figure">图</option><option value="table">表格</option><option value="citation">引用</option><option value="comment">注释</option><option value="move">移动</option></select></label></div>
 <p id="filter-count" role="status"></p><p id="jump-status" class="jump-status" role="status"></p>{cards}</section>''',
@@ -733,9 +732,9 @@ def write_source_fallback(old: ExpandedProject, new: ExpandedProject, output_dir
     document = ReviewDocument(old.source.entry, old.source.identity, new.source.identity,
                               (old_node,), (new_node,), changes, tuple(dict.fromkeys(diagnostics)),
                               build_summary(changes))
-    html = ("""<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>内容预览</title>
-<style>body{font:16px/1.5 system-ui;margin:1rem;color:#17212d}main{display:grid;grid-template-columns:1fr 1fr;gap:1rem}
-section{min-width:0;border:1px solid #adb7c4;padding:1rem}.old{background:#fce2df}.new{background:#d8f0df}
+    html = ("""<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>内容预览</title>
+<style>body{font:14px/1.6 Inter,system-ui,sans-serif;margin:2rem;color:#1a211e;background:#f7f9f8}main{display:grid;grid-template-columns:1fr 1fr;gap:1rem}
+section{min-width:0;border:1px solid #dfe2e0;border-radius:8px;padding:1rem}.old{background:#feebec}.new{background:#e6f6eb}
 @media(max-width:800px){main{grid-template-columns:1fr}}</style></head><body><h1>内容预览</h1>
 <p>结构解析失败；全文搜索、审阅记录和续读暂不可用。请检查 diagnostics.json 后重新生成报告。</p>
 <main><section class="old"><h2>修改前</h2><p>此处暂无法预览</p></section>
