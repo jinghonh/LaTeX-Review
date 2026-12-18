@@ -61,7 +61,7 @@ entry = "/absolute/path/Reachable-Set-FNO/neural_networks/main.tex"
 - 独立发布程序：`/opt/latex-review/publish.py` 和 `portal.py`，由 root 管理。
 - 论文注册表、发布清单、发布锁：`/srv/latex-review/`，不直接暴露给网页。
 - 网站：`/srv/latex-review/site/`，每篇有 `releases/` 和原子切换的 `latest` 链接。
-- 网站登录凭据摘要：`/etc/latex-review/login.json`，仅 root 和网页服务账号可读取。
+- 网站登录：gpare.top 统一登录（`/home/ubuntu/services/gpare-top/README.md`），本服务不再保存账号。
 - HTTPS 证书：`/etc/letsencrypt/live/reports.gpare.top/`。
 - 发布账号：`latex-review`。专用密钥使用 forced command，只能执行 `publish`。
 
@@ -97,17 +97,13 @@ ssh ali 'certbot renew --dry-run'
 `setup.sh` 的 HTTP 配置只用于证书签发前引导；运行它后必须恢复 HTTPS 配置。
 不要在已启用 HTTPS 的站点反复运行引导脚本。
 备份 `/srv/latex-review/`、`/etc/latex-review/`、证书和站点配置。
-网页登录由 `latex-review-web.service` 管理，Gunicorn 仅监听 `127.0.0.1:8768`。
-登录账号摘要位于 `/etc/latex-review/login.json`，会话密钥位于 `/etc/latex-review/session.key`。
-两个文件仅 root 和独立网页服务账号可读取。旧 htpasswd 只保留用于回退。
+网页服务由 `latex-review-web.service` 管理，Gunicorn 仅监听 `127.0.0.1:8768`。
+登录由 gpare.top 统一门户负责（2026-11-12 起）：nginx 的 lua 守卫先向门户确认会话，
+通过后在 `X-Portal-User` 头里告诉本服务；客户端自带的同名头总会被去掉。`web.py` 只认这个头，
+未登录访问和 `/login` 都跳到 `https://gpare.top/login?return=…`，报告页的“退出登录”POST `/logout`
+由 nginx 交给门户。账号在门户上更换，见 `/home/ubuntu/services/gpare-top/README.md`。
+原来的 `/etc/latex-review/login.json` 与 `session.key` 保留在服务器上，不再使用，只作回退。
 `deploy/setup-login.sh` 安装网页服务并验证健康状态，然后切换 Nginx 配置。
-登录接口有 Nginx 请求速率限制。服务停止时，报告不会绕过验证。
-修改密码时，更新 login.json 的 salt 和 hash。hash 使用 PBKDF2-HMAC-SHA256，迭代 600000 次。
-本地上传密钥无需改变。
-
-网页登录的 Referrer-Policy 使用 same-origin，保留表单提交的同源 Origin。
-不能将它改为 no-referrer；浏览器会发送 Origin: null，导致登录校验失败。
-浏览器回归检查：`scripts/verify-web-login.sh`。该检查使用故意错误的密码，验证页面显示密码错误而非页面过期。
 
 服务器会为报告页添加“返回首页”按钮，返回论文选择主页。
 该按钮覆盖最新报告和历史报告。服务器不会为此改写报告文件。

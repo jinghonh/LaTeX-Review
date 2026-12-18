@@ -1,5 +1,7 @@
 #!/bin/sh
-# Files must be staged in /tmp/latex-review-login. Preserve existing credentials.
+# Files must be staged in /tmp/latex-review-login. Login itself is the gpare.top unified portal
+# (/home/ubuntu/services/gpare-top): reports-https.conf needs /www/server/nginx/lib/lua/gpare_portal.lua
+# and the gpare-top-portal service on ali.
 set -eu
 TASK_STAGE=/tmp/latex-review-login
 TASK_CODE=/opt/latex-review
@@ -9,24 +11,21 @@ if ! id latex-review-web >/dev/null 2>&1; then
     useradd --system --no-create-home --shell /usr/sbin/nologin latex-review-web
 fi
 install -d -m 755 "$TASK_AUTH"
-install -m 644 "$TASK_STAGE/web.py" "$TASK_STAGE/login.html" "$TASK_STAGE/portal.py" "$TASK_CODE/"
-if [ ! -f "$TASK_AUTH/login.json" ]; then
-    install -m 640 -o root -g latex-review-web "$TASK_STAGE/login.json" "$TASK_AUTH/login.json"
-fi
-if [ ! -f "$TASK_AUTH/session.key" ]; then
-    install -m 640 -o root -g latex-review-web "$TASK_STAGE/session.key" "$TASK_AUTH/session.key"
-fi
+install -m 644 "$TASK_STAGE/web.py" "$TASK_STAGE/portal.py" "$TASK_CODE/"
 install -m 644 "$TASK_STAGE/latex-review-web.service" /etc/systemd/system/latex-review-web.service
 systemctl daemon-reload
 systemctl enable --now latex-review-web.service
 systemctl restart latex-review-web.service
 python3 - <<'PY'
+import http.client
 import time
-from urllib.request import urlopen
 for attempt in range(20):
     try:
-        with urlopen('http://127.0.0.1:8768/login', timeout=2) as response:
-            assert response.status == 200
+        connection = http.client.HTTPConnection('127.0.0.1', 8768, timeout=2)
+        connection.request('GET', '/')
+        response = connection.getresponse()
+        # Without the portal header the service sends the browser to the unified login.
+        assert response.status == 303 and response.getheader('Location').startswith('https://gpare.top/login')
         break
     except Exception:
         if attempt == 19:
