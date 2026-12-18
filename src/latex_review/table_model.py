@@ -58,7 +58,8 @@ class DisplayCell:
 
 _DISPLAY_OPEN = re.compile(r"\\begin\{(tabular\*?|longtable)\}")
 _DISPLAY_RULE = re.compile(
-    r"\s*\\(?:hline|toprule|midrule|bottomrule|addlinespace)(?![A-Za-z@])"
+    r"\s*\\(?:hline|toprule|midrule|bottomrule)(?![A-Za-z@])"
+    r"|\s*\\addlinespace(?![A-Za-z@])(?:\s*\[[^\]]*\])?"
     r"|\s*\\(?:c?midrule|cline)\s*(?:\([^)]*\))?\s*\{[^{}]*\}"
 )
 

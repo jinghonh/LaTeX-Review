@@ -197,3 +197,64 @@ def test_compiled_ieee_boxed_number_is_plain():
     from latex_review.numbering import _ungroup
     assert _ungroup(r'\mbox {II-A}') == 'II-A'
     assert _ungroup(r'{\mbox {S-I}}') == 'S-I'
+
+
+def test_elsarticle_mixed_counters_and_section_theorems(tmp_path):
+    _, project = project_at(tmp_path, r'''
+\section{First}
+\begin{proposition}[Test]\label{p}Text.\end{proposition}
+\begin{figure}
+\begin{subfigure}{.4\linewidth}\caption{Left $x$}\label{left}\end{subfigure}
+\begin{subfigure}{.4\linewidth}\caption{Right $x$}\label{right}\end{subfigure}
+\caption{Together}\label{both}
+\end{figure}
+\begin{figure}
+\captionof{figure}{Graph}\label{graph}
+\captionof{table}{Data}\label{data}
+\begin{tabular}{c}A\\\end{tabular}
+\end{figure}
+\begin{algorithm}\caption{Solve}\label{alg}
+\begin{algorithmic}[1]
+\REQUIRE data
+\LOOP
+\STATE solve \label{line}
+\ENDLOOP
+\end{algorithmic}
+\end{algorithm}
+\section{Second}
+\begin{proposition}\label{q}More.\end{proposition}
+\appendix
+\section{Extra}\label{app}
+\begin{table}\caption{More}\label{tab}\begin{tabular}{c}B\\\end{tabular}\end{table}
+\begin{equation}x=1\label{eq}\end{equation}
+\section{Last}
+\begin{equation}x=2\label{last}\end{equation}
+''', r'\newtheorem{proposition}{Proposition}[section]', 'elsarticle')
+    assert not project.numbering.unknown
+    assert project.numbering.labels == {
+        'p': '1.1', 'q': '2.1', 'left': '1a', 'right': '1b', 'both': '1',
+        'graph': '2', 'data': '1', 'alg': '1', 'line': '2',
+        'app': 'Appendix A', 'tab': 'A.2', 'eq': 'A.1', 'last': 'B.1'}
+    preview = render_preview(None, project)
+    ids = re.findall(r' id="(new-[^"]+)"', preview.html)
+    assert len(ids) == len(set(ids))
+    assert 'Figure 1</span> Together' in preview.html
+    assert 'Table 1</span> Data' in preview.html
+    assert not [d for d in preview.diagnostics if d.code == 'unknown_latex']
+
+
+def test_supported_latex_keeps_anchors_and_reports_only_unknown_commands(tmp_path):
+    _, project = project_at(tmp_path, r'''
+\section{A \texorpdfstring{TTB$_{\max}$}{TTBmax}}
+\begin{quote}Text.\end{quote}
+\(x \ne \varnothing\) and \(a \preccurlyeq b\).
+\begin{table}
+\renewcommand{\arraystretch}{1.1}
+\begin{tabular}{c}A\\\addlinespace[2pt]B\\\end{tabular}
+\end{table}
+\UnknownExample{test}
+''')
+    issues = [d for d in project.diagnostics if d.code == 'unknown_latex']
+    assert len(issues) == 1
+    assert issues[0].source_new.start_line == 13
+    assert len([n for n in project.nodes if n.review.type == 'fallback']) == 5

@@ -191,3 +191,53 @@ def test_common_paper_content_has_no_preview_placeholders(tmp_path):
     assert 'Network' in result.html and 'Solve' in result.html
     assert 'Unused entry' not in result.html
     assert not any(item.code.startswith("preview_") for item in result.diagnostics)
+
+
+def test_preview_preserves_fallback_anchors_and_mixed_tables(tmp_path):
+    (tmp_path / 'main.tex').write_text(r'''\begin{document}
+\subsection{Margin \texorpdfstring{TTB$_{\max}$}{TTBmax} curves}
+\begin{algorithm}
+\begin{algorithmic}[1]
+\ENSURE final flow
+\LOOP
+\STATE update flow
+\ENDLOOP
+\end{algorithmic}
+\end{algorithm}
+\begin{table}
+\renewcommand{\arraystretch}{1.2}
+\begin{tabular}{c}
+A\\
+\addlinespace[2pt]
+B\\
+\end{tabular}
+\end{table}
+\begin{figure}
+\begin{minipage}{.4\textwidth}
+\captionof{figure}{Network \emph{diagram}}
+\end{minipage}
+\begin{minipage}{.5\textwidth}
+\captionof{table}{Road costs}
+\begin{tabular}{c}Link\\\end{tabular}
+\begin{tabular}{c}Path\\\end{tabular}
+\end{minipage}
+\end{figure}
+\end{document}''')
+    with resolve_sources(entry="main.tex", old_dir=tmp_path, new_dir=tmp_path) as pair:
+        project = parse_project(pair.new.expand())
+        anchors = [n.review.id for n in project.nodes if n.review.type == "fallback"]
+        html = render_preview(None, project).html
+    assert '>此处暂无法预览<' not in html
+    from latex_review.translation import build_current_units
+    heading = next(unit for unit in build_current_units(project) if unit["kind"] == "subsection")
+    token = heading["sentences"][0]["protected"][0]
+    assert token["latex"] == r"\texorpdfstring{TTB$_{\max}$}{TTBmax}"
+    assert r'$_{\max}$' in token["html"] and 'TTBmax' not in token["html"]
+    assert len(anchors) == 5
+    for anchor in anchors:
+        assert html.count(f'id="new-{anchor}"') == 1
+    assert 'TTBmax' not in html and r'$_{\max}$' in html and 'curves' in html
+    assert 'final flow' in html and 'update flow' in html and 'end loop' in html
+    assert 'Network' in html and 'diagram' in html and 'Road costs' in html
+    assert html.count('class="table-preview"') == 3
+    assert 'Link' in html and 'Path' in html and '2pt' not in html.split('<script')[0]

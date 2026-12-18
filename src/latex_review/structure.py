@@ -301,6 +301,23 @@ class _Builder:
         self.diagnostics: list[Diagnostic] = []
         self.sections: list[tuple[int, str, str]] = []
 
+    def _supported_fragment(self, start: int, end: int, parent: str | None) -> bool:
+        # Keep the original fallback node IDs and spans for existing review anchors.
+        raw = self.mask[start:end]
+        if re.fullmatch(r"\\begin\{quote\}.*?\\end\{quote\}", raw, re.S):
+            return True
+        if not parent:
+            return False
+        owner = self.items[parent]
+        if raw.startswith(r"\texorpdfstring{") or (
+                owner["kind"] in {"figure", "table"} and raw in {r"\captionof{figure}", r"\captionof{table}"}):
+            second = _argument(self.mask, end)
+            return bool(second and second[0] <= owner["end"])
+        if owner["kind"] == "table":
+            return raw == r"\addlinespace" or (raw == r"\arraystretch" and
+                    bool(re.search(r"\\renewcommand\s*\{\s*$", self.mask[owner["start"]:start])))
+        return False
+
     def add(self, kind: str, start: int, end: int, parent: str | None, *, title: str = "", stable_label: str = "") -> str:
         raw = self.text[start:end]
         origins = self.project.origin_ranges(start, end)
@@ -322,7 +339,7 @@ class _Builder:
         local: list[Diagnostic] = []
         if location.confidence < 1:
             local.append(_diagnostic("low_confidence_source", "结构来源位置不确定；已保留全部原文片段", location, self.project.source.side))
-        if kind == "fallback":
+        if kind == "fallback" and not self._supported_fragment(start, end, parent):
             local.append(_diagnostic("unknown_latex", "未知或无法解析的 LaTeX 已保留原文", location, self.project.source.side))
         if kind == "inline_math" and any(match.group(1) in self.unknown and match.group(1) not in _SAFE_COMMANDS
                                           for match in _COMMAND.finditer(_masked(raw))):

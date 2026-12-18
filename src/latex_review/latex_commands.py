@@ -10,7 +10,7 @@ MATH_COMMANDS = frozenset({
     "bigl", "bigr", "Bigl", "Bigr", "big", "Big", "bigg", "Bigg", "mathrm", "mathbf", "mathbb", "mathcal",
     "mathit", "mathsf", "mathfrak", "boldsymbol", "bm", "text", "textnormal", "operatorname", "overline",
     "underline", "widehat", "widetilde", "hat", "bar", "tilde", "vec", "dot", "ddot", "underbrace", "overbrace",
-    "cdot", "times", "pm", "mp", "le", "leq", "ge", "geq", "neq", "approx", "sim", "simeq", "equiv",
+    "cdot", "times", "pm", "mp", "le", "leq", "ge", "geq", "neq", "ne", "varnothing", "preccurlyeq", "approx", "sim", "simeq", "equiv",
     "in", "notin", "subset", "subseteq", "supset", "supseteq", "cup", "cap", "bigcup", "setminus", "bigcap", "emptyset", "forall", "exists", "nexists",
     "parallel", "succ", "prec", "succeq", "preceq", "rm",
     "infty", "partial", "nabla", "ell", "top", "bot", "sup", "inf", "min", "max", "lim", "limsup",
