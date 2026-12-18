@@ -19,7 +19,6 @@
   const kind = document.getElementById('kind-filter');
   const category = document.getElementById('category-filter');
   const mode = document.getElementById('reading-mode');
-  const sync = document.getElementById('sync-scroll');
   const count = document.getElementById('filter-count');
   const status = document.getElementById('jump-status');
   const layout = document.getElementById('layout-mode');
@@ -29,10 +28,7 @@
   let arrangeInlineChanges = () => {};
   let selected = -1;
   function readingView() { return layout && layout.value === 'reading'; }
-  function sharedScroll() { return layout && !readingView() && sync.checked; }
-  function updateScrollMode() {
-    document.body.classList.toggle('sync-scroll-view', !!sharedScroll());
-  }
+  const scrolling = comparisonScrolling();
   function updateSelection(card) {
     selected = cards.indexOf(card);
     document.dispatchEvent(new CustomEvent('review-selection', {detail: card?.id || null}));
@@ -73,7 +69,6 @@
     inlineChanges.forEach((detail, item) => { detail.open = item === card; });
     updateTriggerState();
   }
-  let mutedUntil = 0;
 
   for (const side of ['old', 'new']) {
     const empty = document.createElement('p');
@@ -237,7 +232,7 @@
         empty.classList.remove('is-visible');
         node.classList.add('is-highlighted');
         if (precise) sentenceNodes.slice(1).forEach(sentence => sentence.classList.add('is-highlighted'));
-        if (sharedScroll()) sharedTarget = node;
+        if (scrolling.shared) sharedTarget = node;
         else if (!readingView()) panel.scrollTop += node.getBoundingClientRect().top - panel.getBoundingClientRect().top - panel.clientHeight / 3;
         const row = button.dataset[side + 'Row'];
         const column = button.dataset[side + 'Column'];
@@ -254,7 +249,7 @@
       }
       messages.push(label + '：' + (precise ? '已定位完整句子；' : sentenceJump ? '句子定位不可确认；' : '') + button.dataset[side + 'Location']);
     }
-    mutedUntil = performance.now() + 350;
+    scrolling.holdPosition();
     status.textContent = messages.join('；');
     if (scroll && sharedTarget) sharedTarget.scrollIntoView({block: 'start', behavior: 'auto'});
     if (readingView() && detail) {
@@ -362,154 +357,181 @@
     }
   });
 
-  function visibleNodes(side) {
-    return nodes[side].filter(node => node.getClientRects().length > 0);
-  }
-  function nearestAnchor(side, active, reference) {
-    const other = side === 'old' ? 'new' : 'old';
-    function match(node) {
-      const id = paired[side].get(node.dataset.nodeId);
-      const counterpart = id && document.getElementById(other + '-' + id);
-      return counterpart && counterpart.getClientRects().length > 0 ? [node, counterpart] : null;
+  function comparisonScrolling() {
+    const scrollMode = document.getElementById('scroll-mode');
+    function sharedScroll() { return currentMode === 'shared'; }
+    function visibleNodes(side) {
+      return nodes[side].filter(node => node.getClientRects().length > 0);
     }
-    const direct = match(active);
-    if (direct) return direct;
-    const distance = node => {
-      const rect = node.getBoundingClientRect();
-      return Math.max(rect.top - reference, reference - rect.bottom, 0);
-    };
-    const near = candidates => candidates.map(match).filter(Boolean).sort((a, b) =>
-      distance(a[0]) - distance(b[0]))[0];
-    const visible = visibleNodes(side);
-    const sibling = near(visible.filter(node => node.parentElement === active.parentElement));
-    if (sibling) return sibling;
-    const adjacent = near(visible.filter(node => node !== active && !node.contains(active) && !active.contains(node)));
-    if (adjacent) return adjacent;
-    for (let parent = active.parentElement.closest('.review-node'); parent;
-         parent = parent.parentElement.closest('.review-node')) {
-      const fallback = match(parent);
-      if (fallback) return fallback;
+    // Keep the user's choice when a stacked layout temporarily needs shared scrolling.
+    const alignedOption = scrollMode.querySelector('option[value="aligned"]');
+    let preferredMode, currentMode = 'reading';
+    let activeSide = 'new';
+    let geometry = null;
+    let syncFrame = false;
+    let holding = false;
+    const expectedScroll = {old: null, new: null};
+    const stableNode = {old: null, new: null};
+    // A navigation or reload owns both positions until the reader scrolls again.
+    function holdPosition() {
+      if (currentMode !== 'aligned') return;
+      holding = true;
+      for (const side of ['old', 'new']) expectedScroll[side] = panels[side].scrollTop;
     }
-    return null;
-  }
-  let activeSide = 'new';
-  let geometry = null;
-  let syncFrame = false;
-  const expectedScroll = {old: null, new: null};
-  const stableNode = {old: null, new: null};
-  function measure() {
-    geometry = Object.fromEntries(['old', 'new'].map(side => {
+    function measure() {
+      geometry = Object.fromEntries(['old', 'new'].map(side => {
+        const panel = panels[side];
+        const origin = panel.getBoundingClientRect().top + (panel.clientTop || 0);
+        return [side, visibleNodes(side).map(node => {
+          const rect = node.getBoundingClientRect();
+          let depth = 0;
+          for (let parent = node.parentElement.closest('.review-node'); parent;
+               parent = parent.parentElement.closest('.review-node')) depth++;
+          return {node, top: rect.top - origin + panel.scrollTop, height: rect.height, depth};
+        })];
+      }));
+    }
+    function align(side) {
+      if (currentMode !== 'aligned' || holding) return;
+      if (window.reviewReadingPosition?.isResizing()) {
+        scheduleSync();
+        return;
+      }
+      if (!geometry) measure();
       const panel = panels[side];
-      const origin = panel.getBoundingClientRect().top + (panel.clientTop || 0);
-      return [side, visibleNodes(side).map(node => {
-        const rect = node.getBoundingClientRect();
-        let depth = 0;
-        for (let parent = node.parentElement.closest('.review-node'); parent;
-             parent = parent.parentElement.closest('.review-node')) depth++;
-        return {node, top: rect.top - origin + panel.scrollTop, height: rect.height, depth};
-      })];
-    }));
-  }
-  function align(side) {
-    if (readingView() || sharedScroll() || !sync.checked || performance.now() < mutedUntil || window.matchMedia('(max-width:1000px)').matches) return;
-    if (!geometry) measure();
-    const panel = panels[side];
-    const targetSide = side === 'old' ? 'new' : 'old';
-    const other = panels[targetSide];
-    const reference = panel.scrollTop + panel.clientHeight / 2;
-    const candidates = geometry[side];
-    if (!candidates.length) return;
-    const distance = entry => Math.max(entry.top - reference, reference - entry.top - entry.height, 0);
-    const score = entry => distance(entry) + Math.min(entry.height, 500) * .1;
-    let active = candidates.reduce((best, entry) =>
-      score(entry) < score(best) || (score(entry) === score(best) && entry.depth > best.depth) ? entry : best);
-    const previous = candidates.find(entry => entry.node === stableNode[side]);
-    if (previous && score(previous) <= score(active) + 12) active = previous;
-    stableNode[side] = active.node;
-    const targets = new Map(geometry[targetSide].map(entry => [entry.node.dataset.nodeId, entry]));
-    const matches = candidates.flatMap(entry => {
-      const target = targets.get(paired[side].get(entry.node.dataset.nodeId));
-      return target ? [{from: entry, to: target}] : [];
-    });
-    const direct = matches.find(pair => pair.from === active);
-    let position;
-    if (!direct) {
-      // Use adjacent leaf anchors; a containing section cannot bound an insertion.
-      const adjacent = matches.filter(pair => !pair.from.node.contains(active.node) && !active.node.contains(pair.from.node));
-      const before = adjacent.filter(pair => pair.from.top + pair.from.height <= reference)
-        .sort((a, b) => b.from.top + b.from.height - a.from.top - a.from.height)[0];
-      const after = adjacent.filter(pair => pair.from.top >= reference).sort((a, b) => a.from.top - b.from.top)[0];
-      if (before && after && after.from.top > before.from.top + before.from.height &&
-          after.to.top >= before.to.top + before.to.height) {
-        const fraction = (reference - before.from.top - before.from.height) /
-          (after.from.top - before.from.top - before.from.height);
-        position = before.to.top + before.to.height + fraction * (after.to.top - before.to.top - before.to.height);
+      const targetSide = side === 'old' ? 'new' : 'old';
+      const other = panels[targetSide];
+      const reference = panel.scrollTop + panel.clientHeight / 2;
+      const candidates = geometry[side];
+      if (!candidates.length) return;
+      const distance = entry => Math.max(entry.top - reference, reference - entry.top - entry.height, 0);
+      const score = entry => distance(entry) + Math.min(entry.height, 500) * .1;
+      let active = candidates.reduce((best, entry) =>
+        score(entry) < score(best) || (score(entry) === score(best) && entry.depth > best.depth) ? entry : best);
+      const previous = candidates.find(entry => entry.node === stableNode[side]);
+      if (previous && score(previous) <= score(active) + 12) active = previous;
+      stableNode[side] = active.node;
+      const targets = new Map(geometry[targetSide].map(entry => [entry.node.dataset.nodeId, entry]));
+      const matches = candidates.flatMap(entry => {
+        const target = targets.get(paired[side].get(entry.node.dataset.nodeId));
+        return target ? [{from: entry, to: target}] : [];
+      });
+      const direct = matches.find(pair => pair.from === active);
+      let position;
+      if (!direct) {
+        // Use adjacent leaf anchors; a containing section cannot bound an insertion.
+        const adjacent = matches.filter(pair => !pair.from.node.contains(active.node) && !active.node.contains(pair.from.node));
+        const before = adjacent.filter(pair => pair.from.top + pair.from.height <= reference)
+          .sort((a, b) => b.from.top + b.from.height - a.from.top - a.from.height)[0];
+        const after = adjacent.filter(pair => pair.from.top >= reference).sort((a, b) => a.from.top - b.from.top)[0];
+        if (before && after && after.from.top > before.from.top + before.from.height &&
+            after.to.top >= before.to.top + before.to.height) {
+          const fraction = (reference - before.from.top - before.from.height) /
+            (after.from.top - before.from.top - before.from.height);
+          position = before.to.top + before.to.height + fraction * (after.to.top - before.to.top - before.to.height);
+        }
+      }
+      if (position === undefined) {
+        const pair = direct || matches.filter(pair => pair.from.node.parentElement === active.node.parentElement)
+          .sort((a, b) => distance(a.from) - distance(b.from))[0] ||
+          matches.sort((a, b) => distance(a.from) - distance(b.from))[0];
+        if (!pair) return;
+        const fraction = Math.max(0, Math.min(1, (reference - pair.from.top) / Math.max(1, pair.from.height)));
+        position = pair.to.top + fraction * pair.to.height;
+      }
+      const desired = Math.max(0, Math.min(Number.isFinite(other.scrollHeight) ? other.scrollHeight - other.clientHeight : Infinity,
+        position - other.clientHeight / 2));
+      if (Math.abs(desired - other.scrollTop) > 2) {
+        other.scrollTop = desired;
+        expectedScroll[targetSide] = other.scrollTop;
       }
     }
-    if (position === undefined) {
-      const pair = direct || matches.filter(pair => pair.from.node.parentElement === active.node.parentElement)
-        .sort((a, b) => distance(a.from) - distance(b.from))[0] ||
-        matches.sort((a, b) => distance(a.from) - distance(b.from))[0];
-      if (!pair) return;
-      const fraction = Math.max(0, Math.min(1, (reference - pair.from.top) / Math.max(1, pair.from.height)));
-      position = pair.to.top + fraction * pair.to.height;
+    function scheduleSync() {
+      if (currentMode !== 'aligned' || syncFrame) return;
+      syncFrame = true;
+      requestAnimationFrame(() => { syncFrame = false; align(activeSide); });
     }
-    const desired = Math.max(0, Math.min(Number.isFinite(other.scrollHeight) ? other.scrollHeight - other.clientHeight : Infinity,
-      position - other.clientHeight / 2));
-    if (Math.abs(desired - other.scrollTop) > 2) {
-      other.scrollTop = desired;
-      expectedScroll[targetSide] = other.scrollTop;
-    }
-  }
-  function scheduleSync() {
-    if (syncFrame) return;
-    syncFrame = true;
-    requestAnimationFrame(() => { syncFrame = false; align(activeSide); });
-  }
-  function invalidateGeometry() {
-    const panel = panels[activeSide];
-    const entry = geometry?.[activeSide].find(item => item.node === stableNode[activeSide]);
-    const offset = entry ? panel.scrollTop + panel.clientHeight / 2 - entry.top : null;
-    geometry = null;
-    // Width changes use the shared character anchor. Keep block anchors for other layout changes.
-    if (entry && sync.checked && !readingView() && !sharedScroll() && !window.reviewReadingPosition?.isResizing()) {
-      measure();
-      const updated = geometry[activeSide].find(item => item.node === entry.node);
-      if (updated) {
-        panel.scrollTop = Math.max(0, updated.top + offset - panel.clientHeight / 2);
-        expectedScroll[activeSide] = panel.scrollTop;
+    function invalidateGeometry() {
+      if (currentMode !== 'aligned') return;
+      const panel = panels[activeSide];
+      const entry = geometry?.[activeSide].find(item => item.node === stableNode[activeSide]);
+      const offset = entry ? panel.scrollTop + panel.clientHeight / 2 - entry.top : null;
+      geometry = null;
+      // Width changes use the shared character anchor. Keep block anchors for other layout changes.
+      if (entry && !holding && !window.reviewReadingPosition?.isResizing()) {
+        measure();
+        const updated = geometry[activeSide].find(item => item.node === entry.node);
+        if (updated) {
+          panel.scrollTop = Math.max(0, updated.top + offset - panel.clientHeight / 2);
+          expectedScroll[activeSide] = panel.scrollTop;
+        }
       }
-    }
-    scheduleSync();
-  }
-  for (const side of ['old', 'new']) {
-    const panel = panels[side];
-    const activate = () => { activeSide = side; expectedScroll[side] = null; };
-    for (const event of ['wheel', 'pointerdown', 'touchstart', 'keydown'])
-      panel.addEventListener(event, activate, {passive: true});
-    panel.addEventListener('scroll', () => {
-      if (expectedScroll[side] !== null && Math.abs(panel.scrollTop - expectedScroll[side]) <= 2) return;
-      expectedScroll[side] = null;
-      activeSide = side;
       scheduleSync();
-    }, {passive: true});
-    panel.addEventListener('load', invalidateGeometry, true);
-    panel.addEventListener('toggle', invalidateGeometry, true);
-  }
-  sync.addEventListener('change', () => { updateScrollMode(); mutedUntil = 0; invalidateGeometry(); });
-  for (const control of [mode, kind, category, layout].filter(Boolean))
-    control.addEventListener('change', invalidateGeometry);
-  if (window.addEventListener) window.addEventListener('resize', invalidateGeometry, {passive: true});
-  if (typeof ResizeObserver !== 'undefined') {
-    const observer = new ResizeObserver(invalidateGeometry);
-    Object.values(panels).forEach(panel => observer.observe(panel));
-    Object.values(nodes).flat().forEach(node => observer.observe(node));
-  }
-  if (typeof MutationObserver !== 'undefined') {
-    const observer = new MutationObserver(invalidateGeometry);
-    Object.values(panels).forEach(panel => observer.observe(panel, {
-      subtree: true, childList: true, attributes: true, attributeFilter: ['class', 'hidden', 'open', 'style'],
-    }));
+    }
+    for (const side of ['old', 'new']) {
+      const panel = panels[side];
+      const activate = () => {
+        activeSide = side;
+        expectedScroll[side] = null;
+        holding = false;
+      };
+      for (const event of ['wheel', 'pointerdown', 'touchstart', 'keydown'])
+        panel.addEventListener(event, activate, {passive: true});
+      panel.addEventListener('scroll', () => {
+        if (readingView() || sharedScroll() || window.reviewReadingPosition?.isResizing()) return;
+        if (expectedScroll[side] !== null && Math.abs(panel.scrollTop - expectedScroll[side]) <= 2) return;
+        activate();
+        scheduleSync();
+      }, {passive: true});
+    }
+    const sizes = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(invalidateGeometry) : null;
+    const changes = typeof MutationObserver !== 'undefined' ? new MutationObserver(invalidateGeometry) : null;
+    function updateScrollMode() {
+      // The reader restores the saved option before entering comparison.
+      if (currentMode === 'reading') preferredMode = scrollMode.value;
+      // Both narrow windows and a pair of docked sidebars can stack the papers.
+      const stacked = !readingView() && panels.old.offsetLeft === panels.new.offsetLeft;
+      if (stacked && alignedOption.isConnected) alignedOption.remove();
+      if (!stacked && !alignedOption.isConnected) scrollMode.append(alignedOption);
+      scrollMode.value = stacked && preferredMode === 'aligned' ? 'shared' : preferredMode;
+      const next = readingView() ? 'reading' : scrollMode.value;
+      if (next === currentMode) return;
+
+      const main = document.querySelector('main');
+      const wasShared = sharedScroll();
+      const top = wasShared ? main.scrollTop : panels.new.scrollTop;
+      if (wasShared || currentMode === 'reading') activeSide = 'new';
+      currentMode = next;
+      document.body.classList.toggle('sync-scroll-view', sharedScroll());
+      if (wasShared && !readingView()) panels.new.scrollTop = top;
+      if (sharedScroll()) main.scrollTop = top;
+      geometry = null;
+      holding = false;
+      sizes?.disconnect();
+      changes?.disconnect();
+      for (const side of ['old', 'new']) {
+        stableNode[side] = expectedScroll[side] = null;
+        if (currentMode !== 'aligned') continue;
+        sizes?.observe(panels[side]);
+        nodes[side].forEach(node => sizes?.observe(node));
+        changes?.observe(panels[side], {
+          subtree: true, childList: true, attributes: true, attributeFilter: ['class', 'hidden', 'open', 'style'],
+        });
+      }
+      scheduleSync();
+    }
+    scrollMode.addEventListener('change', () => {
+      preferredMode = scrollMode.value;
+      updateScrollMode();
+    });
+    if (typeof ResizeObserver !== 'undefined') new ResizeObserver(updateScrollMode).observe(panels.new);
+    else if (window.addEventListener) window.addEventListener('resize', updateScrollMode);
+    return {
+      get shared() { return sharedScroll(); },
+      get preference() { return preferredMode; },
+      updateLayout: updateScrollMode,
+      holdPosition,
+    };
   }
 
   if (layout) {
@@ -539,7 +561,7 @@
     layout.addEventListener('change', () => {
       document.body.classList.toggle('compare-view', !readingView());
       document.body.classList.toggle('reading-view', readingView());
-      updateScrollMode();
+      scrolling.updateLayout();
       updateTriggerState();
       arrangeInlineChanges();
       if (selected >= 0) navigate(cards[selected].querySelector('.change-jump'), 'mode');
@@ -965,6 +987,8 @@
       });
   }));
   window.reviewNavigation = Object.freeze({
+    get scrollMode() { return scrolling.preference; },
+    holdPosition: scrolling.holdPosition,
     annotation(id) {
       const card = cards.find(item => item.id === id);
       if (card) navigate(card.querySelector('.change-jump'), 'page');
@@ -978,13 +1002,14 @@
     },
     chapter(side, id, otherId) {
       this.node(side, id, false, true);
-      if (!readingView() && !sharedScroll() && otherId) {
+      if (!readingView() && !scrolling.shared && otherId) {
         const otherSide = side === 'new' ? 'old' : 'new';
         const other = document.getElementById(otherSide + '-' + otherId);
         if (other) {
           revealAncestors(other, otherSide);
           const heading = Array.from(other.children).find(child => /^H[1-6]$/.test(child.tagName));
           (heading || other).scrollIntoView({block: 'start', behavior: 'auto'});
+          scrolling.holdPosition();
         }
       }
     },
@@ -1005,9 +1030,9 @@
         if (parent.tagName === 'DETAILS') parent.open = true;
       document.querySelectorAll('.search-target').forEach(node => node.classList.remove('search-target'));
       target.classList.add('search-target');
-      mutedUntil = performance.now() + 500;
       const heading = start && Array.from(target.children).find(child => /^H[1-6]$/.test(child.tagName));
       (heading || target).scrollIntoView({block: start ? 'start' : 'center', behavior: 'auto'});
+      scrolling.holdPosition();
       target.tabIndex = -1; target.focus({preventScroll: true});
       status.textContent = '已定位' + (side === 'old' ? '修改前' : '修改后') + '内容；保留当前变更筛选。';
     }

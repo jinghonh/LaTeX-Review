@@ -534,7 +534,7 @@ def test_browser_translation_inline_controls_highlights_and_static_export(provid
             assert len(calls) == 2
             assert '本次接口输入缓存 64.0%' in page.locator('#translation-status').inner_text()
             assert page.locator('#translation-status').is_hidden()
-            assert page.locator('.reading-options .control-field').count() == 3
+            assert page.locator('.reading-options .control-field:visible').count() == 3
             controls = page.locator('.report-controls').bounding_box()
             assert controls['height'] < 100
             new_block = page.locator('.preview-side[data-side="new"] > .paper-body .translation-block')

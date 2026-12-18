@@ -81,8 +81,15 @@ oldSection.children.splice(2, 0, removed);
 const changes = register(root.append(new Element('changes-side')));
 const card = changes.append(new Element('change-1', 'change-card', {kind:'modified',categories:'text'}));
 card.append(new Element('jump-1', 'change-jump', {old:'p4-old',new:'p4-new'}));
-for (const id of ['kind-filter','category-filter','reading-mode','sync-scroll','filter-count','jump-status','previous-change','next-change']) register(root.append(new Element(id)));
+for (const id of ['kind-filter','category-filter','reading-mode','scroll-mode','filter-count','jump-status','previous-change','next-change']) register(root.append(new Element(id)));
+const scrollMode = ids.get('scroll-mode');
+const alignedOption = scrollMode.append(new Element('aligned'));
+alignedOption.isConnected = true;
+scrollMode.querySelector = () => alignedOption;
+old.offsetLeft = 0;
+fresh.offsetLeft = 600;
 const document = {
+  body: root,
   querySelectorAll: selector => selector === '.change-card' ? [card] : [],
   querySelector: selector => selector.includes('old') ? old : fresh,
   getElementById: id => ids.get(id),
@@ -91,13 +98,17 @@ const document = {
   dispatchEvent() {},
 };
 const window = {reviewNodePairs: [['section-old','section-new'], ...Array.from({length:6}, (_,i)=>['p'+(i+1)+'-old','p'+(i+1)+'-new'])], matchMedia:()=>({matches:false})};
-let script = fs.readFileSync(process.argv[2], 'utf8');
-script = script.replace(/\}\)\(\);\s*$/, 'window.hooks={context,filter,nearestAnchor,align,jump,invalidateGeometry};})();');
-let now = 1000;
-vm.runInNewContext(script, {CustomEvent: class { constructor(type, init) { this.type = type; this.detail = init.detail; } }, document, window, navigator:{}, performance:{now:()=>now}, requestAnimationFrame: fn=>fn(), console});
+const script = fs.readFileSync(process.argv[2], 'utf8');
+let resize;
+class ResizeObserver {
+  constructor(callback) { this.callback = callback; }
+  observe(node) { if (node === inserted) resize = this.callback; }
+  disconnect() {}
+}
+vm.runInNewContext(script, {CustomEvent: class { constructor(type, init) { this.type = type; this.detail = init.detail; } }, document, window, navigator:{}, ResizeObserver, performance:{now:()=>1000}, requestAnimationFrame: fn=>fn(), console});
 
 ids.get('reading-mode').value = 'context';
-window.hooks.context();
+ids.get('reading-mode').events.change();
 assert(!oldSection.classes.has('context-hidden'));
 assert(oldParagraphs[0].classes.has('context-hidden'));
 assert(oldParagraphs[1].classes.has('context-hidden'));
@@ -107,13 +118,10 @@ assert(!oldParagraphs[4].classes.has('context-hidden'));
 assert(oldParagraphs[5].classes.has('context-hidden'));
 
 ids.get('reading-mode').value = 'full';
-window.hooks.context();
+ids.get('reading-mode').events.change();
 fresh.scrollTop = 250;
-const anchor = window.hooks.nearestAnchor('new', inserted, 250);
-assert(anchor[0] === newParagraphs[2], '新增段落应选新侧相邻段落');
-assert(anchor[1] === oldParagraphs[2], '锚点应指向旧侧对应段落');
-ids.get('sync-scroll').checked = true;
-window.hooks.align('new');
+scrollMode.value = 'aligned';
+scrollMode.events.change();
 assert(old.scrollTop > 100 && old.scrollTop < 350, 'old scrollTop=' + old.scrollTop);
 const firstPosition = old.scrollTop;
 fresh.scrollTop += 10;
@@ -133,12 +141,12 @@ old.events.scroll();
 assert.notStrictEqual(fresh.scrollTop, sourcePosition, '用户操作旧侧后应切换主动侧');
 fresh.events.wheel();
 fresh.scrollTop = 250;
-window.hooks.align('new');
+fresh.events.scroll();
 inserted.y += 40;
-window.hooks.invalidateGeometry();
+resize();
 assert.strictEqual(fresh.scrollTop, 290, '布局变化应保留当前节点阅读位置');
 inserted.y -= 40;
-window.hooks.invalidateGeometry();
+resize();
 
 
 const jump = card.querySelector('.change-jump');
@@ -146,22 +154,16 @@ card.dataset.kind = 'added';
 jump.dataset.old = ''; jump.dataset.new = 'inserted';
 ids.get('kind-filter').value = 'added';
 ids.get('reading-mode').value = 'context';
-window.hooks.filter();
+ids.get('kind-filter').events.change();
 assert(oldParagraphs.some(node => node.getClientRects().length), '仅新增时旧侧不可空白');
-const addedAnchor = window.hooks.nearestAnchor('new', inserted, 250);
-assert(addedAnchor && addedAnchor[1].getClientRects().length, '仅新增时仍需可见旧侧锚点');
-now = 1500;
-window.hooks.align('new');
+assert(oldParagraphs[1].getClientRects().length, '仅新增时仍需可见旧侧锚点');
 
 card.dataset.kind = 'removed';
 jump.dataset.old = 'removed'; jump.dataset.new = '';
 ids.get('kind-filter').value = 'removed';
-window.hooks.filter();
+ids.get('kind-filter').events.change();
 assert(newParagraphs.some(node => node.getClientRects().length), '仅删除时新侧不可空白');
-const removedAnchor = window.hooks.nearestAnchor('old', removed, 250);
-assert(removedAnchor && removedAnchor[1].getClientRects().length, '仅删除时仍需可见新侧锚点');
-now = 2000;
-window.hooks.align('old');
+assert(newParagraphs[1].getClientRects().length, '仅删除时仍需可见新侧锚点');
 
 const oldTable = register(oldSection.append(new Element('old-table-old', 'review-node', {nodeId:'table-old'}, 900, 100)));
 const newTable = register(newSection.append(new Element('new-table-new', 'review-node', {nodeId:'table-new'}, 900, 100)));
@@ -189,13 +191,13 @@ const sentenceJump = card.append(new Element('sentence-detail', 'detail-jump', {
   old:'p4-old', new:'p4-new', oldSentences:'p4-old-sentence-2', newSentences:'p4-new-sentence-2',
   oldLocation:'旧段落', newLocation:'新段落'
 }));
-window.hooks.jump(sentenceJump);
+changes.events.click({target:sentenceJump});
 assert(oldSentence.classes.has('is-highlighted') && newSentence.classes.has('is-highlighted'), '应高亮双侧对应句子');
 assert(!oldParagraphs[3].classes.has('is-highlighted') && !newParagraphs[3].classes.has('is-highlighted'), '不应把整段当作句子定位');
 assert(ids.get('jump-status').textContent.includes('已定位完整句子'), '应报告精确句子定位');
 
 sentenceJump.dataset.oldSentences = 'p4-old-sentence-missing';
-window.hooks.jump(sentenceJump);
+changes.events.click({target:sentenceJump});
 assert(!oldParagraphs[3].classes.has('is-highlighted'), '无法定位时不可回退高亮整段');
 assert(ids.get('jump-status').textContent.includes('句子定位不可确认'), '应报告定位不确定');
 

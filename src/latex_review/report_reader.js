@@ -41,7 +41,7 @@
   function snapshot() {
     const fields = ['kind-filter', 'category-filter', 'reading-mode', 'layout-mode', 'translation-mode', 'review-filter', 'section-filter'];
     const values = Object.fromEntries(fields.map(id => [id, document.getElementById(id).value]));
-    return {...values, sync: document.getElementById('sync-scroll').checked,
+    return {...values, scrollMode: navigation.scrollMode, sync: navigation.scrollMode === 'shared',
       selected: navigation.selected(), scrollY: window.scrollY,
       compareScrollTop: document.querySelector('main').scrollTop,
       readerOpen: document.getElementById('reader-tools').open, query: document.getElementById('report-search').value,
@@ -190,8 +190,17 @@
   for (const id of ['toggle-changes', 'close-changes'])
     document.getElementById(id).addEventListener('click', persist);
   if (ui.directoryOpen === true) document.getElementById('toggle-changes').click();
-  document.getElementById('sync-scroll').checked = ui.sync === true;
-  document.getElementById('sync-scroll').addEventListener('change', persist);
+  const scrollMode = document.getElementById('scroll-mode');
+  if (scrollMode) {
+    if (Array.from(scrollMode.options).some(option => option.value === ui.scrollMode))
+      scrollMode.value = ui.scrollMode;
+    else if (typeof ui.sync === 'boolean') scrollMode.value = ui.sync ? 'shared' : 'independent';
+    scrollMode.addEventListener('change', persist);
+  } else {
+    // Older snapshots retain their original controls and navigation script.
+    const checkbox = document.getElementById('sync-scroll');
+    if (checkbox) checkbox.checked = ui.sync === true;
+  }
   document.getElementById('layout-mode').dispatchEvent(new Event('change'));
   document.getElementById('reading-mode').dispatchEvent(new Event('change'));
   navigation.filter();
@@ -204,6 +213,7 @@
     if (Number.isFinite(ui.scrollY) && ui.scrollY >= 0) window.scrollTo(0, ui.scrollY);
     if (Number.isFinite(ui.compareScrollTop) && ui.compareScrollTop >= 0)
       document.querySelector('main').scrollTop = ui.compareScrollTop;
+    if (ui.panels) navigation.holdPosition?.();
     restoring = false;
   }
   if (document.readyState === 'complete') requestAnimationFrame(restorePosition);

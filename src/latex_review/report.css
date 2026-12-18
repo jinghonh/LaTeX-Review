@@ -129,7 +129,7 @@ a {
 .control-field:focus-within { border-color:var(--accent); }
 select { border:0; background:transparent; padding:5px 3px; color:var(--ink); }
 .sync-option { display:none; }
-.compare-view .sync-option { display:flex; align-items:center; gap:4px; white-space:nowrap; }
+.compare-view .sync-option { display:grid; }
 .translation-controls { margin-left:auto; }
 #translation-export { color:white; border-color:var(--accent); background:var(--accent); }
 #translation-export:hover { background:var(--accent-strong); color:white; border-color:var(--accent-strong); }
@@ -668,7 +668,7 @@ main {
 }
 @media screen and (max-width:540px) {
   body.compare-view main { grid-template-rows:repeat(2,minmax(0,1fr)); }
-  body.compare-view.sync-scroll-view main { grid-template-rows:auto; }
+  body.compare-view.sync-scroll-view main { grid-template-rows:repeat(2,max-content); }
 }
 @media screen and (min-width:1100px) {
   .compare-view.directory-open .report-controls,.compare-view.directory-open .reader-tools { margin-left:340px; }
@@ -1363,7 +1363,7 @@ main {
   body.compare-view.annotation-panel-open:is(.sections-open,.directory-open) main {
     grid-template-columns:1fr; grid-template-rows:repeat(2,minmax(0,1fr)); gap:12px;
   }
-  body.compare-view.annotation-panel-open.sync-scroll-view:is(.sections-open,.directory-open) main { grid-template-rows:auto; }
+  body.compare-view.annotation-panel-open.sync-scroll-view:is(.sections-open,.directory-open) main { grid-template-rows:repeat(2,max-content); }
 }
 
 /* Group navigation and reading actions without stretching the translation selector. */

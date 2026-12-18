@@ -507,7 +507,7 @@ def _report_controls(change_count: int, reading) -> str:
 <label class="control-field"><span>阅读范围</span><select id="reading-mode"><option value="full">完整文档</option><option value="context">变更上下文</option></select></label>
 <label class="control-field"><span>对照方式</span><select id="layout-mode"><option value="reading">新稿阅读</option><option value="compare">双稿对照</option></select></label>
 {reading.translation_mode}
-<label class="sync-option"><input type="checkbox" id="sync-scroll"> 同步滚动</label></div>
+<label class="control-field sync-option"><span>滚动方式</span><select id="scroll-mode"><option value="independent">独立滚动</option><option value="shared">共享滚动</option><option value="aligned" selected>节点对齐</option></select></label></div>
 <div class="translation-controls" role="group" aria-label="译文操作">{reading.translation_actions}</div>
 <div class="step-controls" role="group" aria-label="变更导航"><span id="current-change" role="status">尚未选择变更</span><div class="step-buttons"><button type="button" id="previous-change" aria-label="上一变更" title="上一处变更（Alt + ↑）">{icon('arrow-up')}上一处</button><button type="button" id="next-change" aria-label="下一变更" title="下一处变更（Alt + ↓）">下一处{icon('arrow-down')}</button></div></div>
 {reading.translation_status}

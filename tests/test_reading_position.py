@@ -161,7 +161,7 @@ def test_compare_panels_keep_independent_positions(long_preview, browser_page):
     page = browser_page
     page.goto(path.as_uri())
     page.locator('#layout-mode').select_option('compare')
-    page.locator('#sync-scroll').uncheck()
+    page.locator('#scroll-mode').select_option('independent')
     page.wait_for_timeout(150)
     for side in ('old', 'new'):
         page.evaluate(CAPTURE, side)

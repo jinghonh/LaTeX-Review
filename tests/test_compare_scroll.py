@@ -1,8 +1,9 @@
-"""双稿在固定阅读区切换共用滚动与独立滚动。"""
+"""双稿在固定阅读区切换节点对齐、共享滚动与独立滚动。"""
 import pytest
 
 from latex_review import compare_projects, parse_project, resolve_sources, write_report
 from test_report_reading import browser_page
+from test_translation import _content_report
 
 
 @pytest.fixture
@@ -41,7 +42,7 @@ def test_sync_wheel_scrolls_reading_area_everywhere(long_comparison, browser_pag
     page = browser_page
     page.goto(long_comparison.html.as_uri())
     page.locator('#layout-mode').select_option('compare')
-    page.locator('#sync-scroll').check()
+    page.locator('#scroll-mode').select_option('shared')
     settle(page)
     assert page.locator('main').evaluate('p => getComputedStyle(p).overflowY') == 'auto'
     assert page.locator('.report-header').is_hidden()
@@ -63,7 +64,7 @@ def test_sync_wheel_scrolls_reading_area_everywhere(long_comparison, browser_pag
         assert after['panels'][index]['scroll'] == 0
         assert abs(before['panels'][index]['top'] - after['panels'][index]['top'] - delta) < 2
 
-    page.locator('#sync-scroll').uncheck()
+    page.locator('#scroll-mode').select_option('independent')
     page.locator('.preview-side[data-side="new"]').evaluate('p => p.scrollTop = 300')
     settle(page)
     before = position(page)
@@ -90,7 +91,7 @@ def test_sync_navigation_and_reload_use_shared_scroll(long_comparison, browser_p
     page = browser_page
     page.goto(long_comparison.html.as_uri())
     page.locator('#layout-mode').select_option('compare')
-    page.locator('#sync-scroll').check()
+    page.locator('#scroll-mode').select_option('shared')
     settle(page)
     page.locator('#toggle-changes').click()
     page.locator('.change-card .change-jump[data-new]:not([data-new=""])').last.click()
@@ -110,7 +111,7 @@ def test_sync_navigation_and_reload_use_shared_scroll(long_comparison, browser_p
     before = position(page)
     page.reload()
     settle(page)
-    assert page.locator('#sync-scroll').is_checked()
+    assert page.locator('#scroll-mode').input_value() == 'shared'
     assert abs(position(page)['shared'] - before['shared']) < 3
     assert position(page)['window'] == 0
     assert page.locator('.preview-side[data-side="new"]').evaluate('p => getComputedStyle(p).overflowY') == 'visible'
@@ -131,7 +132,7 @@ def test_shared_scroll_resize_keeps_reading_position(long_comparison, browser_pa
     page = browser_page
     page.goto(long_comparison.html.as_uri())
     page.locator('#layout-mode').select_option('compare')
-    page.locator('#sync-scroll').check()
+    page.locator('#scroll-mode').select_option('shared')
     settle(page)
     # The unfiltered selector can pick a hidden copy inside an inline diff.
     page.locator(f'.preview-side[data-side="new"] {target}').nth(5).evaluate(
@@ -162,3 +163,141 @@ def test_shared_scroll_resize_keeps_reading_position(long_comparison, browser_pa
         assert error < line_height / 2
     page.locator('#layout-mode').select_option('reading')
     assert page.locator('.report-header').is_visible()
+
+
+def test_alignment_switches_driver_and_restores_position(tmp_path, browser_page):
+    common = [f'Paragraph {n}. ' + 'A long observation of the system. ' * 20 for n in range(9)]
+    original = common[:3] + ['Removed material. ' * 50] + common[3:]
+    report = _content_report(tmp_path, '\n\n'.join(original), '\n\n'.join(common))
+    page = browser_page
+    page.set_viewport_size({'width': 960, 'height': 800})
+    page.goto(report.html.as_uri())
+    mode = page.get_by_role('combobox', name='滚动方式')
+    assert not mode.count()
+    page.locator('#layout-mode').select_option('compare')
+    assert mode.input_value() == 'aligned'
+    assert mode.locator('option').all_text_contents() == ['独立滚动', '共享滚动', '节点对齐']
+    old, new = [page.locator(f'.preview-side[data-side="{side}"]') for side in ('old', 'new')]
+
+    def center(panel, text):
+        return panel.locator('.node-paragraph').filter(has_text=text).evaluate('''node => {
+          const panel = node.closest('.preview-side'), rect = node.getBoundingClientRect();
+          return rect.top + rect.height / 2 - panel.getBoundingClientRect().top - panel.clientHeight / 2;
+        }''')
+
+    def wheel(panel, delta):
+        panel.hover()
+        page.mouse.wheel(0, delta)
+        settle(page)
+
+    settle(page)
+    wheel(new, center(new, 'Paragraph 5.'))
+    assert abs(center(new, 'Paragraph 5.')) < 3
+    assert abs(center(old, 'Paragraph 5.')) < 3
+    assert old.evaluate('p => p.scrollTop') > new.evaluate('p => p.scrollTop') + 200
+    mode.select_option('independent')
+    wheel(old, center(old, 'Paragraph 7.'))
+    assert abs(center(new, 'Paragraph 5.')) < 3
+    mode.select_option('aligned')
+    settle(page)
+    assert abs(center(old, 'Paragraph 7.')) < 3
+    assert abs(center(new, 'Paragraph 7.')) < 3
+    wheel(old, -80)
+    assert abs(center(new, 'Paragraph 7.') - 80) < 3
+    page.reload()
+    settle(page)
+    assert mode.input_value() == 'aligned'
+    assert all(abs(center(p, 'Paragraph 7.') - 80) < 3 for p in (old, new))
+
+    # Only the old side has a target. Alignment must not undo the jump or its restoration.
+    page.locator('#next-change').click()
+    settle(page)
+    saved = position(page)['panels']
+    assert saved[0]['scroll'] < saved[1]['scroll']
+    assert abs(center(new, 'Paragraph 7.') - 80) < 3
+    page.reload()
+    settle(page)
+    for before, after in zip(saved, position(page)['panels']):
+        assert abs(before['scroll'] - after['scroll']) < 3
+    wheel(new, center(new, 'Paragraph 5.'))
+    assert abs(center(old, 'Paragraph 5.')) < 3
+
+    wheel(old, center(old, 'Removed material.'))
+    before = new.evaluate('p => p.scrollTop')
+    wheel(old, 150)
+    assert 0 < new.evaluate('p => p.scrollTop') - before < 50
+
+
+def test_alignment_without_pairs_leaves_other_side_in_place(tmp_path, browser_page):
+    old = '\n\n'.join(f'Site {i}. ' + 'Earlier observations. ' * 8 for i in range(16))
+    new = '\n\n'.join(r'\section{Site ' + str(i) + '}' for i in range(45))
+    page = browser_page
+    page.goto(_content_report(tmp_path, old, new).html.as_uri())
+    page.locator('#layout-mode').select_option('compare')
+    settle(page)
+    assert not page.evaluate('window.reviewNodePairs.length')
+    assert page.locator('.change-jump:not([data-old=""]):not([data-new=""])').count() == 0
+    page.locator('.preview-side[data-side="old"]').hover()
+    page.mouse.wheel(0, 290)
+    settle(page)
+    old_panel, new_panel = position(page)['panels']
+    assert old_panel['scroll'] > 0 and new_panel['scroll'] == 0
+
+
+def test_stacked_scroll_temporarily_shares_until_user_changes_mode(long_comparison, browser_page):
+    page = browser_page
+    page.goto(long_comparison.single_html.as_uri())
+    page.locator('#layout-mode').select_option('compare')
+    mode = page.locator('#scroll-mode')
+
+    def assert_stacked():
+        old, new = [p.bounding_box() for p in page.locator('.preview-side').all()]
+        assert old['y'] + old['height'] <= new['y']
+        assert mode.input_value() == 'shared'
+        assert mode.locator('option').all_text_contents() == ['独立滚动', '共享滚动']
+
+    for width in (390, 960, 390):
+        page.set_viewport_size({'width': width, 'height': 850})
+        settle(page)
+        if width == 390:
+            assert_stacked()
+        else:
+            assert mode.input_value() == 'aligned'
+        assert not page.evaluate('document.documentElement.scrollWidth > innerWidth')
+    page.reload()
+    settle(page)
+    assert mode.input_value() == 'shared'
+    mode.select_option('independent')
+    page.set_viewport_size({'width': 1280, 'height': 900})
+    settle(page)
+    assert mode.input_value() == 'independent'
+    mode.select_option('aligned')
+    if not page.locator('#sections-side').is_visible():
+        page.locator('#toggle-sections').click()
+    page.locator('.annotation-overview > summary').click()
+    settle(page)
+    assert_stacked()
+    page.locator('.annotation-panel-heading button').click()
+    settle(page)
+    assert mode.input_value() == 'aligned'
+
+
+@pytest.mark.parametrize('sync,expected', [(True, 'shared'), (False, 'independent')])
+def test_old_scroll_preference(tmp_path, browser_page, sync, expected):
+    page = browser_page
+    # Seed before the reader loads. A loaded reader saves its own settings on pagehide.
+    path = _content_report(tmp_path, 'Old text.', 'New text.').html
+    page.goto(path.as_uri())
+    fingerprint = page.evaluate("JSON.parse(document.getElementById('reader-data').textContent).fingerprint")
+    page.goto(path.with_name('diff.json').as_uri())
+    page.evaluate('''([fingerprint, sync]) => {
+      localStorage.setItem('latex-review-reader-v1:' + fingerprint, JSON.stringify({
+        version: 1, fingerprint, records: {}, ui: {'layout-mode': 'compare', sync}
+      }));
+    }''', [fingerprint, sync])
+    page.goto(path.as_uri())
+    assert page.locator('#layout-mode').input_value() == 'compare'
+    assert page.locator('#scroll-mode').input_value() == expected
+    page.locator('#scroll-mode').select_option('aligned')
+    page.reload()
+    assert page.locator('#scroll-mode').input_value() == 'aligned'
