@@ -82,6 +82,7 @@ class ReportHandler(SimpleHTTPRequestHandler):
             value = manager.snapshot() if manager else {"enabled": False, "states": {}, "results": {},
                 "message": "请在全局或项目配置中设置 [translation] 的接口地址和模型，然后重新启动本机预览服务。"}
             value["token"] = self.server.translation_token
+            value["terminology"] = manager is not None
             if sys.platform == "darwin":
                 value["settings"] = preferences.settings(manager.config if manager else None)
                 if not manager:
@@ -146,6 +147,11 @@ class ReportHandler(SimpleHTTPRequestHandler):
                     return self._json(replacement.snapshot())
             if manager is None:
                 return self._json({"message": "尚未配置翻译接口，请配置后重新启动服务"}, 400)
+            if path == "/api/translation/terms":
+                try:
+                    return self._json(manager.glossary(body.get("action"), body))
+                except OSError:
+                    raise TranslationError("无法读写论文术语表。") from None
             if path == "/api/translation/start":
                 if not isinstance(body.get("retry", False), bool):
                     raise ValueError("重试标记须为布尔值")

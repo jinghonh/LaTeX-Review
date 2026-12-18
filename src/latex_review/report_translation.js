@@ -260,6 +260,129 @@
     return data;
   }
 
+  function installTerms() {
+    if (document.getElementById('translation-terms')) return;
+    const button = document.createElement('button');
+    button.id = 'translation-terms';
+    button.type = 'button';
+    button.textContent = '专业术语';
+    exportButton.before(button);
+    const dialog = document.createElement('dialog');
+    dialog.className = 'paper-terms';
+    dialog.setAttribute('aria-label', '论文专业术语');
+    dialog.innerHTML = `
+      <header><strong>论文专业术语</strong><button data-action="close">关闭</button></header>
+      <p>提取会将当前报告中可翻译的原文发送给所选模型。候选词保存后生效，已有译文可单独修复。</p>
+      <nav><button data-action="extract">提取候选术语</button><button data-action="add">添加术语</button>
+        <button data-action="save">保存并检查</button><button data-action="repair">修复强制术语异常</button></nav>
+      <output role="status"></output>
+      <section></section>
+      <footer>按最长术语匹配。命中数 / 已译出现次数。推荐译法只提示，批量修复不包含推荐项。</footer>`;
+    document.body.append(dialog);
+    const area = dialog.querySelector('section');
+    const note = dialog.querySelector('output');
+    const repair = dialog.querySelector('[data-action=repair]');
+    let saved = [], busy = false;
+    function values() {
+      return Array.from(area.querySelectorAll('.term-row'), row =>
+        Array.from(row.querySelectorAll('input,select'), field => field.value.trim()));
+    }
+    function edited() {
+      repair.disabled = true;
+      area.querySelectorAll('details,.term-score').forEach(node => node.remove());
+      note.textContent = '有未保存的更改。保存后重新检查已有译文。';
+    }
+    function add([source, target, mode], stat) {
+      const row = document.createElement('div');
+      row.className = 'term-row';
+      row.innerHTML = `<input aria-label="英文术语" placeholder="英文术语"><input aria-label="中文译法" placeholder="中文译法">
+        <select aria-label="处理方式"><option value="lock">强制</option><option value="prefer">推荐</option>
+        <option value="keep">保留原文</option></select><span class="term-score"></span><button>删除</button>`;
+      const [src, dst] = row.querySelectorAll('input');
+      const select = row.querySelector('select');
+      src.value = source;
+      dst.value = target;
+      select.value = mode;
+      dst.disabled = mode === 'keep';
+      row.oninput = () => {
+        dst.disabled = select.value === 'keep';
+        if (dst.disabled) dst.value = src.value;
+        edited();
+      };
+      row.querySelector('button').onclick = () => { row.remove(); edited(); };
+      area.append(row);
+      if (!stat) return;
+      row.querySelector('.term-score').textContent = stat.checked ? stat.hits + ' / ' + stat.checked :
+        stat.total ? '待译' : '未出现';
+      if (!stat.issues.length) return;
+      const details = document.createElement('details');
+      const summary = document.createElement('summary');
+      summary.textContent = source + ' · ' + stat.issues.length + ' 句不一致';
+      details.append(summary);
+      const fix = document.createElement('button');
+      fix.textContent = '仅修复此术语相关段落';
+      fix.onclick = () => run('repair', source);
+      details.append(fix);
+      for (const issue of stat.issues) {
+        const jump = document.createElement('button');
+        jump.textContent = '定位原文';
+        jump.onclick = () => {
+          const node = document.getElementById(issue.id + '-sentence-' + issue.sentence) ||
+            document.getElementById(issue.id);
+          if (!node) { note.textContent = '当前视图无法定位此句。'; return; }
+          dialog.close();
+          node.scrollIntoView({block: 'center'});
+        };
+        const text = document.createElement('p');
+        text.textContent = issue.original + '\n' + issue.translation;
+        details.append(text, jump);
+      }
+      row.append(details);
+    }
+    function show(data) {
+      saved = data.terms;
+      area.replaceChildren();
+      saved.forEach((entry, i) => add(entry, data.report[i]));
+      const sum = key => data.report.reduce((n, item) => n + item[key], 0);
+      note.textContent = saved.length ? '共 ' + saved.length + ' 条术语 · 已译命中 ' + sum('hits') +
+        ' / ' + sum('checked') + ' · 待译 ' + (sum('total') - sum('checked')) : '尚未配置术语，可自动提取或手动添加。';
+      repair.disabled = !data.report.some(item => item.mode !== 'prefer' && item.issues.length);
+    }
+    async function run(action, source) {
+      if (busy) return;
+      busy = true;
+      dialog.setAttribute('aria-busy', 'true');
+      note.textContent = action === 'extract' ? '正在提取候选术语…' : '处理中…';
+      try {
+        const data = await api('terms', {action, source, ...(action === 'save' ? {terms: values(), previous: saved} : {})});
+        if (action === 'repair') {
+          dialog.close();
+          mode.value = 'bilingual';
+          accept(data);
+          poll();
+        } else if (action === 'extract') {
+          const existing = new Set(values().map(row => row[0].toLowerCase()));
+          const fresh = data.terms.filter(row => !existing.has(row[0].toLowerCase()));
+          fresh.forEach(row => add(row));
+          edited();
+          note.textContent = '新增 ' + fresh.length + ' 条候选 · ' + data.seconds.toFixed(1) + ' 秒。请核对后保存。';
+        } else show(data);
+      } catch (error) { note.textContent = error.message; }
+      finally { dialog.removeAttribute('aria-busy'); busy = false; }
+    }
+    dialog.onclick = event => {
+      const action = event.target.dataset.action;
+      if (!action || busy) return;
+      if (action === 'close') dialog.close();
+      else if (action === 'add') {
+        add(['', '', 'lock']);
+        edited();
+        area.lastElementChild.querySelector('input').focus();
+      } else run(action);
+    };
+    button.onclick = () => { area.replaceChildren(); dialog.showModal(); run('list'); };
+  }
+
   function installSettings() {
     if (document.getElementById('translation-settings')) return;
     const button = document.createElement('button');
@@ -337,6 +460,7 @@
 
   function accept(data) {
     if (data.settings && localService) installSettings();
+    if (data.terminology && localService) installTerms();
     // A served export may use different translation settings: use the active service's cache only.
     const incoming = data.enabled ? data.results || {} : results;
     installed.forEach(id => {

@@ -386,6 +386,7 @@ def _validate_format_scope(protected: list[dict], translated: list[str]) -> None
 
 def _request_sentence(sentence: dict) -> dict:
     return {"id": sentence["number"], "text": sentence["text"],
+            **({"preferred_terms": sentence["hints"]} if sentence.get("hints") else {}),
             "placeholders": [{"token": p["token"], "kind": p["kind"],
                               "source": p["source"] if p["kind"].startswith("format_") else p["latex"],
                               **({"pair": p["pair"]} if "pair" in p else {})}
@@ -588,6 +589,8 @@ def _request(units, config, stopped, on_attempt, *, compact, feedback=None):
               "format_open 和 format_close 必须保持原顺序、配对和嵌套；保持格式所修饰的文字以及引用所属论断。术语表："
               + json.dumps(config.glossary, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
               + "。附加翻译规则：" + config.instructions)
+    if any("hints" in s for u in units for s in u["sentences"]):
+        system += "。term 是固定术语，source 是将自动填入的译名。只输出对应占位符一次，不重复译名。preferred_terms 是推荐译法。"
     if feedback:
         source["validation_feedback"] = feedback
     messages = [{"role": "system", "content": system},
@@ -711,6 +714,8 @@ def read_cached_translations(units: list[dict], config: TranslationConfig, direc
 
 class TranslationManager:
     def __init__(self, units: list[dict], config: TranslationConfig, directory: Path):
+        self.terms = []
+        self.term_directory = directory
         self.units = {unit["id"]: unit for unit in units}
         self.config, self.directory = config, directory
         self.lock, self.stopped, self.closed = RLock(), Event(), Event()
@@ -755,13 +760,17 @@ class TranslationManager:
                 self.states[unit_id] = {"state": state, "message": message}
 
     def _save(self, unit, texts):
+        if self.terms:
+            from .terminology import restore
+            texts = restore(unit, texts)
         key = self.keys[unit["id"]]
         with self.lock:
             if self.closed.is_set():
                 return
             warning = ""
             try:
-                _write_cache(self.directory / (key + ".json"), {"version": RULE_VERSION, "key": key,
+                directory = self.term_directory if self.terms or self.term_directory.is_dir() else self.directory
+                _write_cache(directory / (key + ".json"), {"version": RULE_VERSION, "key": key,
                     "translation": {"sentences": [{"id": s["number"], "text": text}
                         for s, text in zip(unit["sentences"], texts)]}})
             except OSError:
@@ -770,6 +779,9 @@ class TranslationManager:
             self._update(key, "ready", warning)
 
     def _translate_group(self, group, stopped, compact):
+        if self.terms:
+            from .terminology import protect
+            group = [protect(unit, self.terms) for unit in group]
         first = group[0]
         attempts = 0
 
