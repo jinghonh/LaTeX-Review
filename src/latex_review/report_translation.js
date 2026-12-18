@@ -259,7 +259,83 @@
     return data;
   }
 
+  function installSettings() {
+    if (document.getElementById('translation-settings')) return;
+    const button = document.createElement('button');
+    button.id = 'translation-settings';
+    button.type = 'button';
+    button.textContent = '翻译设置';
+    exportButton.before(button);
+    const dialog = document.createElement('dialog');
+    dialog.className = 'translation-preferences';
+    dialog.setAttribute('aria-label', '翻译设置');
+    dialog.innerHTML = `
+      <form autocomplete="off">
+        <strong>翻译设置</strong>
+        <label>Base URL<input name="base_url" type="url" placeholder="https://api.example.com/v1" required></label>
+        <label>API Key<input name="api_key" type="password" autocomplete="new-password" placeholder="留空使用该地址的钥匙串密钥"></label>
+        <div><button type="button" class="fetch-models">获取模型</button>
+          <select aria-label="可用模型" hidden></select></div>
+        <label>翻译模型<input name="model" placeholder="从列表选择或手动输入模型名" required></label>
+        <label>思考强度<select name="reasoning_effort">
+          <option value="">模型默认</option><option value="none">关闭 · none</option>
+          <option value="minimal">最低 · minimal</option><option value="low">低 · low</option>
+          <option value="medium">中 · medium</option><option value="high">高 · high</option>
+          <option value="xhigh">极高 · xhigh</option></select></label>
+        <small>仅选择模型支持的强度。密钥按地址保存在 macOS 钥匙串。保存后停止当前翻译，并将设置用于新启动的本地预览。</small>
+        <output role="status"></output>
+        <div><button type="button" class="dismiss">取消</button><button type="submit">保存并应用</button></div>
+      </form>`;
+    document.body.append(dialog);
+    const form = dialog.querySelector('form');
+    const {base_url: address, api_key: key, model, reasoning_effort: effort} = form.elements;
+    const list = dialog.querySelector('[aria-label="可用模型"]');
+    const output = dialog.querySelector('output');
+    const load = dialog.querySelector('.fetch-models');
+    function clearList() {
+      list.hidden = true;
+      list.replaceChildren();
+      output.textContent = '';
+    }
+    address.oninput = () => { key.value = model.value = effort.value = ''; clearList(); };
+    key.oninput = clearList;
+    list.onchange = () => { model.value = list.value; effort.value = ''; };
+    model.oninput = () => { list.selectedIndex = 0; effort.value = ''; };
+    button.onclick = async () => {
+      try {
+        const {settings} = await api('status');
+        clearList();
+        for (const [name, value] of Object.entries(settings)) form.elements[name].value = value;
+        dialog.showModal();
+      } catch (error) { showStatus(error.message); }
+    };
+    dialog.querySelector('.dismiss').onclick = () => dialog.close();
+    dialog.onclose = () => { key.value = ''; };
+    dialog.oncancel = event => { if (load.disabled) event.preventDefault(); };
+    async function request(save) {
+      const body = Object.fromEntries(new FormData(form));
+      for (const field of form.elements) field.disabled = true;
+      output.textContent = save ? '正在保存…' : '正在获取模型…';
+      try {
+        if (save) {
+          accept(await api('settings', body));
+          dialog.close();
+        } else {
+          const {models} = await api('models', body);
+          list.replaceChildren(new Option('选择模型', ''), ...models.map(id => new Option(id, id)));
+          list.value = models.includes(model.value) ? model.value : '';
+          list.hidden = false;
+          output.textContent = '已获取 ' + models.length + ' 个模型';
+        }
+      } catch (error) { output.textContent = error.message; }
+      finally { for (const field of form.elements) field.disabled = false; }
+    }
+    load.onclick = () => { if (address.reportValidity()) request(false); };
+    form.onsubmit = event => { event.preventDefault(); request(true); };
+  }
+
   function accept(data) {
+    if (data.settings && localService) installSettings();
     // A served export may use different translation settings: use the active service's cache only.
     const incoming = data.enabled ? data.results || {} : results;
     installed.forEach(id => {

@@ -70,7 +70,7 @@ latex-review-local stop
 | 智能体查询与验收 | [智能体接口](docs/reference/agent-tools.md) |
 | 接入 GitHub Actions | [工作流配置](docs/guides/github-actions.md) |
 
-翻译需要配置 LLM 接口和环境变量密钥，由用户手动触发。
+翻译由用户手动触发。macOS 本地预览可在“翻译设置”中配置接口和钥匙串密钥，也可使用配置文件和环境变量。
 PDF 编译通过 `--compile` 启用，需要安装 `latexmk` 和 TeX。
 
 ## 开发

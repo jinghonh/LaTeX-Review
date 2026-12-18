@@ -23,6 +23,7 @@ from .text_diff import _without_comments, scan_latex, split_sentences
 
 
 RULE_VERSION = "4"
+_EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh")
 _TOKEN = re.compile(r"\[\[LR_\d+\]\]")
 _NUMBER = re.compile(r"[+−-]?(?:\d+(?:[.,]\d+)*|\.\d+)(?:[eE][+−-]?\d+)?(?:\s*[%‰])?")
 _HEADINGS = {"part", "chapter", "section", "subsection", "subsubsection", "title"}
@@ -44,6 +45,7 @@ class TranslationConfig:
     max_retries: int = 2
     glossary: dict[str, str] = field(default_factory=dict)
     instructions: str = ""
+    reasoning_effort: str = ""
 
     @classmethod
     def from_mapping(cls, values: dict) -> TranslationConfig:
@@ -56,6 +58,8 @@ class TranslationConfig:
             value = values.get(name, "LLM_API_KEY" if name == "api_key_env" else None)
             if not isinstance(value, str) or not value.strip() or "\n" in value or "\r" in value:
                 raise ValueError(f"翻译配置 {name} 必须是非空字符串")
+        if values.get("reasoning_effort", "") not in ("", *_EFFORTS):
+            raise ValueError("思考强度无效")
         address = urlsplit(values["base_url"])
         try:
             port = address.port
@@ -335,6 +339,8 @@ def validate_manifest(units: object) -> list[dict]:
 
 def cache_key(unit: dict, config: TranslationConfig) -> str:
     settings = asdict(config)
+    if not config.reasoning_effort:
+        settings.pop("reasoning_effort")
     for field_name in ("api_key_env", "concurrency", "timeout", "max_retries"):
         settings.pop(field_name)
     source = [{"id": s["number"], "text": s["text"], "protected": [p["latex"] for p in s["protected"]]}
@@ -429,6 +435,9 @@ class _NoRedirect(HTTPRedirectHandler):
 
 
 def _api_key(config: TranslationConfig) -> str:
+    if not config.api_key_env:
+        from .translation_settings import keychain_key
+        return keychain_key(config.base_url)
     key = os.environ.get(config.api_key_env, "")
     if not key.strip() or "\n" in key or "\r" in key:
         raise TranslationError(f"翻译尚未就绪：请在启动预览服务的终端设置环境变量 {config.api_key_env}，然后重新启动服务")
@@ -482,6 +491,24 @@ def _usage_summary(records: list[dict]) -> dict:
             "cache_hit_rate": hit / (hit + miss) if hit + miss else None}
 
 
+def _http_error(exc: HTTPError, config: TranslationConfig) -> TranslationError:
+    fallback = TranslationError(f"翻译接口返回状态 {exc.code}；请检查配置或重试")
+    if exc.code != 400 or not config.reasoning_effort:
+        return fallback
+    try:
+        detail = json.loads(exc.read(65536))["error"]
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        return fallback
+    if not isinstance(detail, dict) or detail.get("param") != "reasoning_effort":
+        return fallback
+    # Never echo provider text. Only expose known effort names.
+    choices = str(detail.get("message", "")).partition("Supported values are:")[2]
+    supported = [level for level in _EFFORTS if f"'{level}'" in choices]
+    hint = "，或选择 " + "、".join(supported) if supported else ""
+    return TranslationError(f"翻译接口返回状态 400。模型拒绝了思考强度 {config.reasoning_effort}。"
+                            f"请在翻译设置中选择“模型默认”{hint}。")
+
+
 def request_translation(unit: dict, config: TranslationConfig, stopped: Event, *,
                         on_attempt: Callable[[dict], None] | None = None) -> list[str]:
     key = _api_key(config)
@@ -509,8 +536,10 @@ def request_translation(unit: dict, config: TranslationConfig, stopped: Event, *
         try:
             if stopped.is_set():
                 raise TranslationError("翻译已取消")
-            body = json.dumps({"model": config.model, "stream": False, "messages": messages},
-                              ensure_ascii=False).encode()
+            payload = {"model": config.model, "stream": False, "messages": messages}
+            if config.reasoning_effort:
+                payload["reasoning_effort"] = config.reasoning_effort
+            body = json.dumps(payload, ensure_ascii=False).encode()
             if len(body) > 512 * 1024:
                 raise TranslationError("该段落过长，超过单次翻译请求上限")
             request = Request(config.endpoint, data=body, headers={"Content-Type": "application/json",
@@ -546,7 +575,7 @@ def request_translation(unit: dict, config: TranslationConfig, stopped: Event, *
         except HTTPError as exc:
             outcome, http_status = "http_error", exc.code
             retryable = exc.code == 429 or exc.code in {408, 500, 502, 503, 504}
-            error = TranslationError(f"翻译接口返回状态 {exc.code}；请检查配置或重试")
+            error = _http_error(exc, config)
             exc.close()
             if not retryable or attempt == config.max_retries:
                 raise error from None

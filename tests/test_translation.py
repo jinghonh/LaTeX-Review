@@ -83,6 +83,13 @@ def provider(monkeypatch):
         def log_message(self, *args):
             pass
 
+        def do_GET(self):
+            if self.path != "/v1/models" or self.headers.get("Authorization") != "Bearer mock-secret":
+                return self.send_error(403)
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b'{"data":[{"id":"model-B"},{"id":"model-A"}]}')
+
         def do_POST(self):
             data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             with lock:
@@ -979,3 +986,18 @@ def test_manifest_uses_unique_tokens_across_sentences_and_rejects_transfer(tmp_p
     payload['sentences'][1]['text'] = tokens[0]
     with pytest.raises(TranslationError):
         validate_translation(unit, payload)
+
+
+def test_unsupported_reasoning_effort(provider, translation_report, monkeypatch):
+    config = replace(provider[0], reasoning_effort="none")
+    response = {"error": {"param": "reasoning_effort", "code": "unsupported_value",
+                "message": "private note. Supported values are: 'low', 'medium', 'high', and 'xhigh'."}}
+
+    class Opener:
+        def open(self, request, timeout):
+            raise HTTPError(request.full_url, 400, "", {}, BytesIO(json.dumps(response).encode()))
+
+    monkeypatch.setattr(translation_module, "build_opener", lambda handler: Opener())
+    with pytest.raises(TranslationError, match="400.*none.*low、medium、high、xhigh") as error:
+        request_translation(translation_report[1][0], config, Event())
+    assert "private note" not in str(error.value)
