@@ -46,12 +46,14 @@ class TranslationConfig:
     glossary: dict[str, str] = field(default_factory=dict)
     instructions: str = ""
     reasoning_effort: str = ""
+    # Selected by the local settings dialog. Never accepted from project TOML.
+    profile_id: str = ""
 
     @classmethod
     def from_mapping(cls, values: dict) -> TranslationConfig:
         if not isinstance(values, dict):
             raise ValueError("配置 [translation] 必须是表")
-        fields = set(cls.__dataclass_fields__)
+        fields = set(cls.__dataclass_fields__) - {"profile_id"}
         if extra := set(values) - fields:
             raise ValueError(f"翻译配置含未知字段：{', '.join(sorted(extra))}")
         for name in ("base_url", "model", "api_key_env"):
@@ -341,7 +343,7 @@ def cache_key(unit: dict, config: TranslationConfig) -> str:
     settings = asdict(config)
     if not config.reasoning_effort:
         settings.pop("reasoning_effort")
-    for field_name in ("api_key_env", "concurrency", "timeout", "max_retries"):
+    for field_name in ("api_key_env", "profile_id", "concurrency", "timeout", "max_retries"):
         settings.pop(field_name)
     source = [{"id": s["number"], "text": s["text"], "protected": [p["latex"] for p in s["protected"]]}
               for s in unit["sentences"]]
@@ -437,8 +439,8 @@ class _NoRedirect(HTTPRedirectHandler):
 
 def _api_key(config: TranslationConfig) -> str:
     if not config.api_key_env:
-        from .translation_settings import keychain_key
-        return keychain_key(config.base_url)
+        from .translation_settings import profile_key
+        return profile_key(config.profile_id, config.base_url)
     key = os.environ.get(config.api_key_env, "")
     if not key.strip() or "\n" in key or "\r" in key:
         raise TranslationError(f"翻译尚未就绪：请在启动预览服务的终端设置环境变量 {config.api_key_env}，然后重新启动服务")

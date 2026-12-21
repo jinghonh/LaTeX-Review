@@ -83,11 +83,16 @@ class ReportHandler(SimpleHTTPRequestHandler):
                 "message": "请在全局或项目配置中设置 [translation] 的接口地址和模型，然后重新启动本机预览服务。"}
             value["token"] = self.server.translation_token
             value["terminology"] = manager is not None
-            if sys.platform == "darwin":
+            if preferences.supported():
                 value["settings"] = preferences.settings(manager.config if manager else None)
                 if not manager:
                     value["message"] = "请打开翻译设置，填写接口地址、密钥和模型。"
             self._json(value)
+        elif preferences.supported() and path == "/api/translation/settings":
+            try:
+                self._json(preferences.dialog_settings(manager.config if manager else None))
+            except TranslationError as exc:
+                self._json({"message": str(exc)}, 400)
         elif path == "/api/translation/export":
             from .delivery import publication_html, single_file_html
             try:
@@ -124,12 +129,13 @@ class ReportHandler(SimpleHTTPRequestHandler):
             if not isinstance(body, dict):
                 raise ValueError("请求须为对象")
             path = urlsplit(self.path).path
-            if sys.platform == "darwin" and path in ("/api/translation/settings", "/api/translation/models"):
+            if preferences.supported() and path in ("/api/translation/settings", "/api/translation/models"):
                 if not all(isinstance(v, str) for v in body.values()):
                     raise ValueError()
                 key = body.pop("api_key", "").strip()
                 if key and (not key.isascii() or not key.isprintable()):
                     raise TranslationError("API Key 格式无效。")
+                body = preferences.select_profile(body, key, manager.config if manager else None)
                 if path.endswith("/models"):
                     return self._json({"models": preferences.models(body, key)})
                 with self.server.settings_lock:
@@ -137,14 +143,14 @@ class ReportHandler(SimpleHTTPRequestHandler):
                     config = preferences.configured(body, previous.config if previous else None)
                     replacement = self.server.new_translation(config)
                     try:
-                        preferences.save_preferences(config, key)
+                        preferences.save_preferences(config, key, body.get("profile_name", ""))
                     except Exception:
                         replacement.close()
                         raise
                     self.server.translation = replacement
                     if previous:
                         previous.close()
-                    return self._json(replacement.snapshot())
+                    return self._json({**replacement.snapshot(), "terminology": True})
             if manager is None:
                 return self._json({"message": "尚未配置翻译接口，请配置后重新启动服务"}, 400)
             if path == "/api/translation/terms":
@@ -347,7 +353,7 @@ def create_server(directory: Path, port: int = 0, *, translation_config: Transla
             raise ValueError("翻译缓存目录须独立于报告目录，且不可包含符号链接")
         return TranslationSession(root, config, cache)
 
-    if sys.platform == "darwin":
+    if preferences.supported():
         translation_config = preferences.load_preferences(translation_config)
     server = ReportServer(("127.0.0.1", port), partial(ReportHandler, directory=str(root)))
     server.new_translation = new_translation
