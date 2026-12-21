@@ -29,6 +29,8 @@
   const localService = !readonly && !published && location.protocol === 'http:' && location.hostname === '127.0.0.1';
   const labels = {pending: '等待翻译', running: '正在翻译', ready: '译文已完成', failed: '翻译失败，可重试', cancelled: '已停止，可重试', blocked: '此段无法翻译'};
   let pinnedSentence = '', hoveredSentence = '';
+  const sentenceCopies = new Map();
+  const paintedSentences = new Set(document.querySelectorAll('.sentence-linked,.sentence-pinned'));
   const liveCells = new Map();
   let savedTranslations;
 
@@ -56,16 +58,26 @@
     return node ? {node, top: node.getBoundingClientRect().top} : null;
   }
 
-  function paintSentences() {
-    document.querySelectorAll('.sentence-linked,.sentence-pinned').forEach(node => {
-      node.classList.remove('sentence-linked', 'sentence-pinned');
+  // Index translations and margin excerpts when they change, not on every pointer move.
+  function indexSentenceCopies() {
+    sentenceCopies.clear();
+    document.querySelectorAll('.review-sentence[data-original-id],.translated-sentence[data-original-sentence]:not([data-unmatched])').forEach(node => {
+      const id = node.dataset.originalId || node.dataset.originalSentence;
+      if (!sentenceCopies.has(id)) sentenceCopies.set(id, []);
+      sentenceCopies.get(id).push(node);
     });
-    if (!live || mode.value !== 'bilingual') return;
+  }
+
+  function paintSentences() {
+    for (const node of paintedSentences) node.classList.remove('sentence-linked', 'sentence-pinned');
+    paintedSentences.clear();
+    if (live && mode.value !== 'bilingual') return;
     for (const id of new Set([hoveredSentence, pinnedSentence].filter(Boolean))) {
       const original = document.getElementById(id);
-      const translated = document.querySelector('.translated-sentence[data-original-sentence="' + CSS.escape(id) + '"]');
-      if (!original || !translated || translated.dataset.unmatched) continue;
-      for (const node of [original, translated]) {
+      const copies = sentenceCopies.get(id) || [];
+      if (!original || (live && !copies.length)) continue;
+      for (const node of [original, ...copies]) {
+        paintedSentences.add(node);
         node.classList.add('sentence-linked');
         node.classList.toggle('sentence-pinned', id === pinnedSentence);
       }
@@ -73,27 +85,28 @@
   }
 
   function sentenceId(target) {
-    if (!live || mode.value !== 'bilingual' || target.closest('a,button,input,select,textarea,[data-annotation-latex]')) return '';
+    if ((live && mode.value !== 'bilingual') || target.closest('a,button,input,select,textarea,[data-annotation-latex]')) return '';
     const sentence = target.closest('.review-sentence,.translated-sentence');
     if (!sentence || sentence.dataset.unmatched) return '';
-    const id = sentence.dataset.originalSentence || sentence.id;
-    return document.getElementById(id) && document.querySelector('.translated-sentence:not([data-unmatched])[data-original-sentence="' + CSS.escape(id) + '"]') ? id : '';
+    const id = sentence.dataset.originalSentence || sentence.dataset.originalId || sentence.id;
+    return document.getElementById(id) && (!live || sentenceCopies.has(id)) ? id : '';
   }
-  if (live) {
-    document.addEventListener('pointerover', event => { hoveredSentence = sentenceId(event.target); paintSentences(); });
-    document.addEventListener('pointerout', event => {
-      hoveredSentence = event.relatedTarget instanceof Element ? sentenceId(event.relatedTarget) : '';
-      paintSentences();
-    });
-    document.addEventListener('click', event => {
-      if (!getSelection().isCollapsed) return;
-      const id = sentenceId(event.target);
-      if (id) { pinnedSentence = pinnedSentence === id ? '' : id; hoveredSentence = ''; paintSentences(); }
-    });
-    document.addEventListener('keydown', event => {
-      if (event.key === 'Escape') { pinnedSentence = ''; hoveredSentence = ''; paintSentences(); }
-    });
+  function hoverSentence(target) {
+    const id = target instanceof Element ? sentenceId(target) : '';
+    if (id === hoveredSentence) return;
+    hoveredSentence = id;
+    paintSentences();
   }
+  document.addEventListener('pointerover', event => hoverSentence(event.target));
+  document.addEventListener('pointerout', event => hoverSentence(event.relatedTarget));
+  document.addEventListener('click', event => {
+    if (!getSelection().isCollapsed) return;
+    const id = sentenceId(event.target);
+    if (id) { pinnedSentence = pinnedSentence === id ? '' : id; hoveredSentence = ''; paintSentences(); }
+  });
+  document.addEventListener('keydown', event => {
+    if (event.key === 'Escape') { pinnedSentence = ''; hoveredSentence = ''; paintSentences(); }
+  });
 
   function showStatus(message) {
     status.textContent = message;
@@ -176,6 +189,7 @@
     renderTranslatedMath();
     window.dispatchEvent(new Event('resize'));
     document.dispatchEvent(new Event('review-translations-updated'));
+    indexSentenceCopies();
     paintSentences();
     if (anchor) window.scrollBy(0, anchor.node.getBoundingClientRect().top - anchor.top);
   }

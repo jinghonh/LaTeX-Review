@@ -28,7 +28,8 @@ def sentence_report(tmp_path):
         directory = tmp_path / side
         directory.mkdir()
         (directory / 'main.tex').write_text(
-            '\\documentclass{article}\n\\begin{document}\n\\section{阅读与定位}\n' + text + '\n\\end{document}\n',
+            '\\documentclass{article}\n\\begin{document}\n\\section{阅读与定位}\n' + text
+            + '\n\n这一段没有修改。第二句也没有修改。\n\\end{document}\n',
             encoding='utf-8',
         )
     with resolve_sources(entry='main.tex', old_dir=tmp_path / 'old', new_dir=tmp_path / 'new') as pair:
@@ -267,6 +268,35 @@ def test_short_report_keeps_scroll_during_margin_note_layout(sentence_report, br
     }""")
     assert positions[0] > 0
     assert max(positions) - min(positions) <= 1
+
+
+@pytest.mark.parametrize('layout,side,text', [
+    ('reading', 'new', '审阅过程以完整段落为基本单位。'),
+    ('compare', 'old', '这一段没有修改。'),
+    ('compare', 'new', '第二句也没有修改。'),
+])
+def test_plain_sentence_hover_and_pin(sentence_report, browser_page, layout, side, text):
+    page = browser_page
+    page.goto(sentence_report.html.as_uri())
+    page.locator('#layout-mode').select_option(layout)
+    sentence = page.locator(f'.preview-side[data-side="{side}"] .review-sentence:visible').filter(has_text=text)
+    assert sentence.count() == 1
+    assert sentence.inner_text() == text
+    background = 'node => getComputedStyle(node).backgroundColor'
+    initial = sentence.evaluate(background)
+    sentence.hover()
+    assert sentence.evaluate(background) != initial
+    sentence.click()
+    page.mouse.move(0, 0)
+    assert sentence.evaluate(background) != initial
+    assert page.locator('.review-sentence.sentence-pinned:visible').count() == 1
+    assert page.locator('.inline-change[open]').count() == 0
+    page.keyboard.press('Escape')
+    assert sentence.evaluate(background) == initial
+    sentence.click()
+    sentence.click()
+    page.mouse.move(0, 0)
+    assert sentence.evaluate(background) == initial
 
 
 def test_underlined_sentence_opens_matching_margin_comparison(sentence_report, browser_page):

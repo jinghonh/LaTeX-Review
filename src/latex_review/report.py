@@ -649,7 +649,12 @@ def write_report(old: ParsedProject, new: ParsedProject, comparison: ComparisonR
         "old": tuple(node for node in comparison.document.nodes_old if node.id not in parsed_ids["old"]),
         "new": tuple(node for node in comparison.document.nodes_new if node.id not in parsed_ids["new"]),
     }
-    sentence_highlights: dict[tuple[str, str], set[int]] = {}
+    # Empty sets request sentence anchors for reading without marking any changes.
+    sentence_highlights: dict[tuple[str, str], set[int]] = {
+        (side, node.review.id): set()
+        for side, project in (("old", old), ("new", new))
+        for node in project.nodes if node.review.type in {"paragraph", "figure"}
+    }
     for change in comparison.document.changes:
         for detail in change.details:
             for side, node_id, numbers in (("old", change.old_node_id, detail.old_sentences),

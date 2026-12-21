@@ -544,8 +544,15 @@ def test_browser_translation_inline_controls_highlights_and_static_export(provid
             assert new_block.locator('.translated-sentence').count() == 3
             assert new_block.locator('.sentence-changed').count() == 1
             assert new_block.locator('.math-tex').evaluate("node => getComputedStyle(node).visibility") == 'visible'
-            new_block.locator('.translated-sentence.sentence-changed').click()
             new_unit = next(unit for unit in units if unit['side'] == 'new')
+            original = page.locator('#' + new_unit['id'] + '-sentence-1')
+            translated = new_block.locator('.translated-sentence').first
+            original.hover()
+            assert 'sentence-linked' in translated.get_attribute('class')
+            translated.click()
+            assert 'sentence-pinned' in original.get_attribute('class')
+            new_block.locator('.translated-sentence.sentence-changed').click()
+            assert 'sentence-pinned' not in original.get_attribute('class')
             assert 'is-highlighted' in page.locator('#' + new_unit['id'] + '-sentence-2').get_attribute('class')
             for number in (1, 3):
                 assert 'is-highlighted' not in page.locator('#' + new_unit['id'] + '-sentence-' + str(number)).get_attribute('class')
