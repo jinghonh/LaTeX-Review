@@ -294,8 +294,12 @@ def _parse_dom(raw: str):
     for name in REFERENCE_COMMANDS:
         tex.ownerDocument.context.addGlobal(name, type(name, (Command,), {"args": "* key:str"}))
     tex.ownerDocument.context.addGlobal("sep", type("sep", (Command,), {"args": ""}))
-    for name in ("vfill", "footnotesize", "arraybackslash"):
+    for name in ("vfill", "footnotesize", "arraybackslash", "newpage", "clearpage", "small",
+                 "large", "Large", "LARGE", "sffamily", "bfseries", "hfill", "noindent", "hrule", "smallskip",
+                 "medskip", "bigskip"):
         tex.ownerDocument.context.addGlobal(name, type(name, (Command,), {"args": ""}))
+    tex.ownerDocument.context.addGlobal("color", type("color", (Command,), {"args": "name:str"}))
+    tex.ownerDocument.context.addGlobal("vspace", type("vspace", (Command,), {"args": "length:str"}))
     tex.ownerDocument.context.addGlobal("bibliographystyle", type("bibliographystyle", (Command,), {"args": "style:str"}))
     tex.input("\\begin{document}\n" + raw + "\n\\end{document}")
     with _quiet_plastex() as quiet:
@@ -322,8 +326,14 @@ def _dom_html(node: object, project: ParsedProject, side: str, inline: list[Pars
         return _e(name)
     if name == "sep":
         return " · "
-    if name in {"label", "centering", "hfill", "noindent", "vfill", "footnotesize", "arraybackslash", "bibliographystyle"}:
+    if name in {"label", "centering", "noindent", "vfill", "footnotesize", "arraybackslash",
+                "bibliographystyle", "newpage", "clearpage", "hrule", "smallskip", "medskip", "bigskip",
+                "vspace", "color"}:
         return ""
+    if name == "hfill":
+        return " "
+    if name in {"quad", "qquad"}:
+        return "  " if name == "qquad" else " "
     if name in {*CITATION_COMMANDS, *REFERENCE_COMMANDS, "math", "displaymath"}:
         kind = "citation" if name in CITATION_COMMANDS else "reference" if name in REFERENCE_COMMANDS else "inline_math"
         candidates = [item for item in inline if item.review.type == kind]
@@ -357,12 +367,16 @@ def _dom_html(node: object, project: ParsedProject, side: str, inline: list[Pars
                        for child in getattr(node, "childNodes", ()))
     if name in {"#document", "document", "par", "bgroup", "group"}:
         return children
-    if name in {"textbf", "bfseries", "bf"}:
+    if name in {"textbf", "bf"}:
         return f"<strong>{children}</strong>"
+    if name == "bfseries":
+        return children
     if name in {"textit", "emph", "itshape", "it"}:
         return f"<em>{children}</em>"
     if name in {"texttt", "tt"}:
         return f"<code>{children}</code>"
+    if name in {"small", "large", "Large", "LARGE", "sffamily"}:
+        return children
     if name == "underline":
         return f"<u>{children}</u>"
     if name in {"footnote"}:
@@ -412,6 +426,31 @@ def _inline_html(raw: str, project: ParsedProject, side: str, inline: list[Parse
         literal = _literal_inline_html(raw)
         if literal is not None:
             return literal
+        # Translation units do not carry structure children. Render math atoms
+        # before expanding text macros so a source macro inside ``$...$`` stays
+        # part of one formula.
+        mask = _masked(raw)
+        cursor = index = 0
+        math_parts = []
+        while index < len(raw):
+            opening = next((value for value in (r"\(", r"\[", "$$", "$")
+                            if mask.startswith(value, index)), None)
+            if opening:
+                closing = {r"\(": r"\)", r"\[": r"\]"}.get(opening, opening)
+                end = _math_end(mask, index, opening, closing)
+                if end:
+                    math_parts.append(_inline_html(raw[cursor:index], project, side, [], diagnostics, source))
+                    location = source or SourceLocation(None, None, None, confidence=0,
+                                                        uncertainty_reason="公式来源不确定")
+                    math_parts.append(_math_preview(raw[index:end], project, side, location,
+                                                    diagnostics if diagnostics is not None else [],
+                                                    opening in {r"\[", "$$"}))
+                    cursor = index = end
+                    continue
+            index += 2 if mask[index] == "\\" else 1
+        if math_parts:
+            math_parts.append(_inline_html(raw[cursor:], project, side, [], diagnostics, source))
+            return "".join(math_parts)
     heading = re.match(r"^(\s*)\\(?:paragraph|subparagraph)\*?\s*\{([^{}]*)\}", raw)
     if heading:
         remainder = heading.end()
@@ -517,7 +556,12 @@ def _inline_html(raw: str, project: ParsedProject, side: str, inline: list[Parse
                     diagnostics.append(Diagnostic("preview_macro_fallback", "warning", f"\\{name}：{problem}；已显示占位",
                                                   source_old=location if side == "old" else None,
                                                   source_new=location if side == "new" else None))
-                pieces.append(f'<span class="macro-placeholder">{_e(rendered) if not problem and project.macros[name].strategy != "raw" else "此处暂无法预览"}</span>')
+                if problem or project.macros[name].strategy == "raw":
+                    content = "此处暂无法预览"
+                else:
+                    rendered = re.sub(r"\\hrule\s+height\s+[^\s{}]+", "", rendered)
+                    content = _inline_html(rendered, project, side, diagnostics=diagnostics, source=source)
+                pieces.append(f'<span class="macro-placeholder">{content}</span>')
                 consumed = end
                 search_at = end
             suffix_nodes = [child for child in inline if base_start is not None and child.expanded_start >= base_start + consumed]

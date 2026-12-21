@@ -25,6 +25,7 @@ MATH_COMMANDS = frozenset({
 
 TEXT_COMMANDS = frozenset({
     "vfill", "footnotesize", "arraybackslash", "bibliographystyle", "paragraph", "subparagraph", "par", "sep", "vspace", "smallskip", "medskip", "bigskip",
+    "newpage", "clearpage", "small", "large", "Large", "LARGE", "sffamily", "bfseries", "hrule", "hfill", "noindent",
     "toprule", "midrule", "bottomrule", "cmidrule", "hline", "cline", "multirow", "multicolumn", "shortstack",
     "resizebox", "linewidth", "textwidth", "columnwidth", "tabcolsep", "FloatBarrier", "color", "textcolor",
     "includegraphics", "captionsetup", "raggedright", "raggedleft", "centering", "minipage", "endminipage",

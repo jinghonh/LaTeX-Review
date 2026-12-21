@@ -13,7 +13,7 @@ from .source_map import MappedRange
 from .sources import ExpandedProject, SourceIssue
 from .text_diff import CITATION_COMMANDS
 from .bibliography import BibliographyEntry, read_bibliography
-from .macros import MacroPlaceholder
+from .macros import MacroPlaceholder, extract_source_macros
 from .latex_commands import MATH_COMMANDS, REFERENCE_COMMANDS, TEXT_COMMANDS
 
 
@@ -674,8 +674,10 @@ class _Builder:
 def parse_project(project: ExpandedProject, *, macros: dict[str, MacroPlaceholder] | None = None,
                   include_title: bool = False) -> ParsedProject:
     """解析一侧已展开项目；节点保留精确原文和全部来源片段。"""
+    source_macros = extract_source_macros(project.text)
+    merged_macros = {**source_macros, **(macros or {})}
     unknown, error = _plastex_unknown(_safe_plastex_input(project))
-    unknown.difference_update(macros or {})
+    unknown.difference_update(merged_macros)
     from .project_profile import settings
     unknown.difference_update(settings(project.source).get("source", {}).get("environments", {}))
     theorem_envs = set(_THEOREM_ENV)
@@ -712,5 +714,5 @@ def parse_project(project: ExpandedProject, *, macros: dict[str, MacroPlaceholde
             if node.review.type == "metadata" and re.match(r"\\title(?![A-Za-z@])", node.review.raw_latex)
             else node for node in parsed.nodes))
     bibliography, diagnostics = read_bibliography(project)
-    return replace(parsed, bibliography=bibliography, macros=dict(macros or {}),
+    return replace(parsed, bibliography=bibliography, macros=merged_macros,
                    diagnostics=(*parsed.diagnostics, *diagnostics))

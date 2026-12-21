@@ -112,7 +112,7 @@ def _read_envelope(path: Path, key: str | None) -> dict:
             envelope.get("checksum") != _digest(_json(parsed))):
         raise ValueError("缓存校验失败")
     try:
-        validate_macros(parsed.get("macros", {}))
+        validate_macros(parsed.get("macros", {}), allow_builtins=True)
     except ValueError as exc:
         raise ValueError("缓存宏定义无效") from exc
     return envelope
@@ -182,7 +182,7 @@ def _parsed_from_json(expanded: ExpandedProject, data: dict) -> ParsedProject:
                                 tuple(_diagnostic(value, expanded.source.side) for value in item["diagnostics"])))
     return ParsedProject(expanded, tuple(nodes),
                          tuple(_diagnostic(value, expanded.source.side) for value in data["diagnostics"]),
-                         dict(data["labels"]), macros=validate_macros(data.get("macros", {})))
+                         dict(data["labels"]), macros=validate_macros(data.get("macros", {}), allow_builtins=True))
 
 
 def _refresh_bibliography(parsed: ParsedProject) -> ParsedProject:

@@ -9,7 +9,7 @@ import pytest
 
 from latex_review import compare_projects, parse_project, render_preview, resolve_sources, write_report
 from latex_review.cli import ConfigurationError, _config
-from latex_review.macros import validate_macros
+from latex_review.macros import MacroPlaceholder, validate_macros
 from latex_review.macros import expand_call
 from latex_review.table_model import parse_table
 
@@ -180,6 +180,40 @@ def test_macro_placeholder_replace_raw_mismatch_recursion_and_original(tmp_path)
     assert "递归宏定义" in " ".join(d.message for d in result.diagnostics)
     assert any(d.code == "preview_macro_fallback" and d.source_old for d in result.diagnostics)
     assert not any(node.review.type == "fallback" and "badge" in node.review.raw_latex for node in before.nodes)
+
+
+def test_simple_source_newcommands_are_previewed_but_unsafe_macros_are_not(tmp_path):
+    source = r"""\newcommand{\set}{\mathcal S}
+\newcommand{\mark}[1]{\textbf{#1}}
+\newcommand{\unsafe}[1]{\input{#1}}
+\begin{document}\mark{Heading}. Use $\set_{\epsilon}$. \unsafe{secret}.
+\end{document}"""
+    old, new = _roots(tmp_path, source)
+    with resolve_sources(entry="main.tex", old_dir=old, new_dir=new) as pair:
+        project = parse_project(pair.new.expand())
+        result = render_preview(None, project)
+    assert {"set", "mark"} <= project.macros.keys()
+    assert "unsafe" not in project.macros
+    assert "Heading" in result.html and r"\mathcal S_{\epsilon}" in result.html
+    assert "此处暂无法预览" in result.html
+    assert any(item.code == "unknown_latex" for item in project.diagnostics)
+    from latex_review.translation import build_current_units
+    units = build_current_units(project)
+    assert any(r"\mathcal S_{\epsilon}" in fragment["html"]
+               for unit in units for sentence in unit["sentences"] for fragment in sentence["protected"]
+               if fragment["latex"] == r"$\set_{\epsilon}$")
+
+
+def test_source_macro_extraction_skips_optional_or_malformed_definitions():
+    from latex_review.macros import extract_source_macros
+    source = (r"\newcommand*{\starred}{ok}"
+              r"\newcommand{\picture}{\includegraphics{secret}}"
+              r"\newcommand{\bad}{\#}"
+              r"\newcommand{plain}{wrong}"
+              r"\newcommand{\optional}[1][default]{#1}"
+              r"\newcommand{\missing}{#1}")
+    macros = extract_source_macros(source)
+    assert macros == {"starred": MacroPlaceholder(0, "replace", "ok")}
 
 
 def test_macro_configuration_rejects_executable_and_invalid_placeholders(tmp_path):
