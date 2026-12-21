@@ -1442,6 +1442,40 @@ main {
 #reference-preview :is(p,figure,.node-equation) { margin:.35em 0; }
 #reference-preview .node-bibliography_entry { list-style:none; }
 #reference-preview img { max-width:100%; height:auto; }
+#reference-preview.reference-wide {
+  max-width:calc(100vw - 16px);
+}
+#reference-preview .node-table {
+  width:100%;
+  max-width:100%;
+  overflow:visible;
+}
+#reference-preview .table-preview {
+  width:100%;
+  max-width:100%;
+  table-layout:fixed;
+}
+#reference-preview .table-preview td {
+  min-width:0;
+  white-space:normal;
+  overflow-wrap:anywhere;
+  word-break:break-word;
+}
+#reference-preview .table-source-fallback {
+  max-width:100%;
+  white-space:pre-wrap;
+  overflow-wrap:anywhere;
+}
+#reference-preview .node-equation {
+  max-width:100%;
+  overflow:visible;
+  min-width:0;
+}
+#reference-preview .node-equation > :first-child {
+  max-width:100%;
+  white-space:pre-wrap;
+  overflow-wrap:anywhere;
+}
 #reference-preview > button {
   display:block;
   margin:10px 0 0 auto;

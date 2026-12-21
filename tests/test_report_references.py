@@ -1,5 +1,7 @@
 """引用浮框在持续预览、双稿报告中的交互。"""
 import pytest
+import struct
+import zlib
 expect = pytest.importorskip('playwright.sync_api').expect
 
 from latex_review import compare_projects, parse_project, resolve_sources, write_report
@@ -24,10 +26,10 @@ See \cite{alpha,beta,missing} and \ref{sec:target}, \eqref{eq:target}, \ref{abse
 First paragraph with \cite{alpha}.
 
 Second paragraph.
-\begin{equation}\label{eq:target}x+12=30\end{equation}
+\begin{equation}\label{eq:target}''' + ' + '.join(f'x_{{{i}}}^{{2}}' for i in range(1,25)) + r'''=y\end{equation}
 \begin{figure}\caption{Result chart}\label{fig:result}\end{figure}
 \begin{table}\caption{Sample data}\label{tab:sample}
-\begin{tabular}{cc}One&Two\\\end{tabular}
+\begin{tabular}{cccccccccccc}One&Two&Three&Four&Five&Six&Seven&Eight&Nine&Ten&Eleven&Twelve\\\end{tabular}
 \end{table}
 \bibliography{refs}
 \end{document}''')
@@ -96,7 +98,10 @@ def test_cross_reference_navigation(references):
     expect(popup.locator('figcaption')).to_contain_text('Result chart')
     panel.locator('[data-ref-key="tab:sample"]').click()
     expect(popup.locator('.table-caption')).to_contain_text('Sample data')
-    expect(popup.locator('td')).to_have_text(['One', 'Two'])
+    expect(popup.locator('td').first).to_have_text('One')
+    expect(popup.locator('td').nth(11)).to_have_text('Twelve')
+    assert popup.evaluate('e => e.scrollWidth <= e.clientWidth')
+    assert popup.locator('.node-table').evaluate('e => e.scrollWidth <= e.clientWidth')
     link.click()
     expect(popup).to_contain_text('Target heading')
     expect(popup).to_contain_text('First paragraph')
@@ -106,7 +111,8 @@ def test_cross_reference_navigation(references):
     page.keyboard.press('Escape')
     expect(popup).to_be_hidden()
     page.keyboard.press('Tab')
-    expect(popup).to_contain_text('x+12=30')
+    expect(popup).to_contain_text('x_{1}')
+    assert popup.evaluate('e => e.scrollWidth <= e.clientWidth')
     page.keyboard.press('Enter')
     page.mouse.move(1, 1)
     expect(popup).to_be_visible()
@@ -119,6 +125,57 @@ def test_cross_reference_navigation(references):
     panel.locator('[data-cite-key=beta]').click()
     popup.locator('button').click()
     expect(panel.locator('[data-bib-key=beta]')).to_be_focused()
+
+
+def _write_solid_png(path, width=1600, height=1100):
+    """Write a large valid PNG without adding an image dependency to tests."""
+    row = b'\x00' + b'\x70\xb0\x80' * width
+    raw = zlib.compress(row * height, 9)
+
+    def chunk(kind, value):
+        return (struct.pack('>I', len(value)) + kind + value +
+                struct.pack('>I', zlib.crc32(kind + value) & 0xffffffff))
+
+    path.write_bytes(b'\x89PNG\r\n\x1a\n' +
+                     chunk(b'IHDR', struct.pack('>IIBBBBB', width, height, 8, 2, 0, 0, 0)) +
+                     chunk(b'IDAT', raw) + chunk(b'IEND', b''))
+
+
+def test_large_image_popup_keeps_its_side_while_scrolling(tmp_path, browser_page):
+    for side in ('old', 'new'):
+        root = tmp_path / side
+        root.mkdir()
+        _write_solid_png(root / 'large.png')
+        (root / 'main.tex').write_text(r'''\documentclass{article}
+\usepackage{graphicx}
+\begin{document}
+See the large image \ref{fig:large}.
+\begin{figure}
+\includegraphics[width=12cm]{large.png}
+\caption{Large image}
+\label{fig:large}
+\end{figure}
+''' + ('Additional text for scrolling. ' * 200) + r'''
+\end{document}''', encoding='utf-8')
+    with resolve_sources(entry='main.tex', old_dir=tmp_path / 'old', new_dir=tmp_path / 'new') as pair:
+        old, new = parse_project(pair.old.expand()), parse_project(pair.new.expand())
+        report = write_report(old, new, compare_projects(old, new), tmp_path / 'report',
+                              pdf_converter='', single_file=True)
+    page = browser_page
+    page.goto(report.html.as_uri())
+    panel = page.locator('.preview-side[data-side=new]')
+    link = panel.locator('[data-ref-key="fig:large"]')
+    link.evaluate("node => node.scrollIntoView({block: 'center'})")
+    link.dispatch_event('click')
+    popup = page.locator('#reference-preview')
+    expect(popup).to_be_visible()
+    placement = popup.get_attribute('data-placement')
+    assert placement in {'above', 'below'}
+    for _ in range(8):
+        page.evaluate('window.scrollBy(0, 24)')
+        page.wait_for_timeout(25)
+        if popup.is_visible():
+            assert popup.get_attribute('data-placement') == placement
 
 
 def test_touch_preview_and_reveal_filtered_bibitem(tmp_path, isolated_browser):

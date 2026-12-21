@@ -15,6 +15,7 @@
   document.body.append(popup);
 
   let active, target, openTimer, closeTimer;
+  let placement = null;
   let pinned = false;
 
   // Copy only the reading content. Keep rendered math and images, but never
@@ -37,6 +38,21 @@
       }
     }
     content.append(copy);
+  }
+
+  // MathJax keeps display equations on one line. Shrink only an equation that
+  // is wider than the popup so its complete result remains visible without a
+  // second horizontal scrolling surface.
+  function fitEquations() {
+    popup.querySelectorAll('.node-equation').forEach(box => {
+      const math = box.firstElementChild;
+      if (!math) return;
+      math.style.zoom = '';
+      const available = box.clientWidth;
+      const width = math.scrollWidth;
+      if (available > 0 && width > available + 1)
+        math.style.zoom = String(available / width);
+    });
   }
 
   function render(link) {
@@ -71,7 +87,14 @@
       content.textContent = link.dataset.refKey + ' · ' + (link.matches('.external-ref')
         ? '引用来自另一篇论文，当前报告没有原文' : '未找到引用目标');
     }
+    popup.classList.toggle('reference-wide', Boolean(content.querySelector('.node-equation,.node-table')));
     jump.hidden = !target;
+    requestAnimationFrame(() => {
+      if (active) {
+        fitEquations();
+        position();
+      }
+    });
   }
 
   function close() {
@@ -79,6 +102,7 @@
     clearTimeout(closeTimer);
     active?.setAttribute('aria-expanded', 'false');
     active = target = null;
+    placement = null;
     pinned = false;
     popup.hidden = true;
     content.replaceChildren();
@@ -93,15 +117,26 @@
   function position() {
     if (!active) return;
     const rect = active.getBoundingClientRect();
-    const top = Math.max(0, document.querySelector('.report-controls')?.getBoundingClientRect().bottom || 0);
-    if (!rect.width || rect.bottom <= top || rect.top >= innerHeight) return close();
-    const below = innerHeight - rect.bottom - 16;
-    const above = rect.top - top - 16;
-    popup.style.maxHeight = Math.max(above, below) + 'px';
-    const y = popup.offsetHeight <= below ? rect.bottom + 8 : rect.top - popup.offsetHeight - 8;
-    const x = Math.min(rect.left, document.documentElement.clientWidth - popup.offsetWidth - 8);
+    const toolbarBottom = document.querySelector('.report-controls')?.getBoundingClientRect().bottom || 0;
+    const top = Math.max(8, toolbarBottom + 8);
+    const bottom = Math.max(top, innerHeight - 8);
+    if (!rect.width || rect.bottom <= 0 || rect.top >= innerHeight) return close();
+    const below = Math.max(0, bottom - Math.max(rect.bottom + 8, top));
+    const above = Math.max(0, Math.min(rect.top - 8, bottom) - top);
+    // Pick a side only once. Re-evaluating this on every scroll made a tall
+    // image jump from below the citation to above it as available space changed.
+    if (!placement) placement = below >= above ? 'below' : 'above';
+    popup.dataset.placement = placement;
+    const available = placement === 'below' ? below : above;
+    const maximum = Math.max(64, bottom - top);
+    popup.style.maxHeight = Math.min(maximum, Math.max(64, available)) + 'px';
+    const height = popup.getBoundingClientRect().height;
+    const preferred = placement === 'below' ? Math.max(rect.bottom + 8, top) : rect.top - height - 8;
+    const maxTop = Math.max(top, bottom - height);
+    const y = Math.min(Math.max(preferred, top), maxTop);
+    const x = Math.min(Math.max(8, rect.left), Math.max(8, document.documentElement.clientWidth - popup.offsetWidth - 8));
     popup.style.top = y + 'px';
-    popup.style.left = Math.max(8, x) + 'px';
+    popup.style.left = x + 'px';
   }
 
   function show(link, pin = false) {
@@ -114,6 +149,7 @@
       link.setAttribute('aria-expanded', 'true');
       popup.hidden = false;
       popup.scrollTop = 0;
+      placement = null;
       visibility.observe(link);
     }
     pinned = pin;
