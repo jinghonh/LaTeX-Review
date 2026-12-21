@@ -131,8 +131,8 @@ def _reference_html(key: str, raw: str, project: ParsedProject, side: str, ancho
         number = project.numbering.labels.get(key)
         if number is not None and not raw.startswith(r"\pageref"):
             label = "(" + number + ")" if raw.startswith(r"\eqref") else number
-            return f'<span class="external-ref" title="另一论文入口：{_e(key)}"{anchor}>{_e(label)}</span>'
-        return f'<span class="unresolved-ref"{anchor}>?? ({_e(key)})</span>'
+            return f'<span class="external-ref" data-ref-key="{_e(key)}"{anchor}>{_e(label)}</span>'
+        return f'<span class="unresolved-ref" data-ref-key="{_e(key)}"{anchor}>?? ({_e(key)})</span>'
     node = project.by_id()[target].review
     label = project.numbering.labels.get(key, project.numbering.nodes.get(target))
     if label is None:
@@ -145,7 +145,7 @@ def _reference_html(key: str, raw: str, project: ParsedProject, side: str, ancho
     # A source-only preview cannot infer page numbers.
     if raw.startswith(r'\pageref'):
         label = key
-    return f'<a class="cross-ref" href="#{_e(_anchor(side, target))}"{anchor}>{_e(label)}</a>'
+    return f'<a class="cross-ref" href="#{_e(_anchor(side, target))}" data-ref-key="{_e(key)}"{anchor}>{_e(label)}</a>'
 
 
 def _number_prefix(node: ParsedNode, project: ParsedProject, name: str = '') -> str:
@@ -182,7 +182,13 @@ def _citation_html(keys: tuple[str, ...], project: ParsedProject, side: str, anc
                 names = [author.split(",", 1)[0].strip() if "," in author else author.strip().split()[-1]
                          for author in authors if author.strip()]
                 label = " and ".join(names)
-        parts.append(f'<a href="#{_e(_anchor(side, target))}">{_e(label)}</a>' if target else _e(label))
+        if target:
+            parts.append(f'<a href="#{_e(_anchor(side, target))}" data-cite-key="{_e(key)}">{_e(label)}</a>')
+        elif len(keys) == 1:
+            anchor += f' data-cite-key="{_e(key)}"'
+            parts.append(_e(label))
+        else:
+            parts.append(f'<span data-cite-key="{_e(key)}">{_e(label)}</span>')
     content = ", ".join(parts)
     return f'<span class="citation"{anchor}>{content if author_only else "[" + content + "]"}</span>'
 
@@ -899,7 +905,7 @@ def _body(node: ParsedNode, project: ParsedProject, side: str, by_id: dict[str, 
                 + (table_html or '<p class="preview-unavailable">此处暂无法预览</p>')
                 + _embedded_fallbacks(node, children, project, side, diagnostics))
     if kind == "bibliography" and not children and project.bibliography:
-        # 保持引用键预览口径；文献字段不写入阅读页面。
+        # 文末列表保留引用键，浮框单独读取本侧元数据。
         entries = []
         cited = {key for item in project.nodes for key in item.citations}
         for entry in project.bibliography.values():

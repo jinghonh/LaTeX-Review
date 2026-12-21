@@ -33,6 +33,13 @@ def _script(name: str, revision: int | None = None) -> str:
     return '<script>' + content + '</script>'
 
 
+def _cited_entries(project: ParsedProject) -> dict:
+    cited = {key for node in project.nodes for key in node.citations}
+    return {key: {'title': entry.title, 'author': entry.author, 'year': entry.year}
+            for key, entry in project.bibliography.items()
+            if key in cited and f'bib:{key}' not in project.labels}
+
+
 def build_reading(new: ParsedProject, units: list[dict], *, old: ParsedProject | None = None,
                   pairs: tuple[tuple[str, str], ...] = (), fingerprint: str = '',
                   revision: int = 1) -> ReadingFeatures:
@@ -57,6 +64,8 @@ def build_reading(new: ParsedProject, units: list[dict], *, old: ParsedProject |
                    + _script('report_search.js') + _script('report_reader.js')
                    + _script('report_translation.js') + _script('report_annotations.js')
                    + _script('annotation_delivery.js'))
+    scripts += _data('reference-data', {side: _cited_entries(project) for side, project in projects})
+    scripts += _script('report_references.js')
     options = [('bilingual', '英中对照'), ('original', '英文原文')]
     if not live:
         options.reverse()

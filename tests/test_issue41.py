@@ -19,7 +19,7 @@ def _pair(tmp_path, old_tex: str, new_tex: str, old_bib: str = "", new_bib: str 
     return old, new
 
 
-def test_same_key_bibliography_fields_count_once_without_exposing_values(tmp_path):
+def test_same_key_bibliography_fields_count_once_and_share_preview_data(tmp_path):
     tex = r"\begin{document}见 \cite{k}，再见 \cite{k}。\bibliography{refs}\end{document}"
     old, new = _pair(tmp_path, tex, tex,
                      "@article{k, author={秘密旧作者}, title={秘密旧题名}, year={2020}}",
@@ -38,7 +38,7 @@ def test_same_key_bibliography_fields_count_once_without_exposing_values(tmp_pat
     html = report.html.read_text(encoding="utf-8")
     assert "引用键 k：作者、题名变化" in html
     assert 'data-categories="citation"' in html
-    assert all(value not in html for value in ("秘密旧作者", "秘密新作者", "秘密旧题名", "秘密新题名"))
+    assert all(html.count(value) == 1 for value in ("秘密旧作者", "秘密新作者", "秘密旧题名", "秘密新题名"))
     assert "查看 LaTeX 原文" not in html and 'id="review-data"' not in html
     assert "␠" not in html
     assert html.count('[k]</span>') == 4  # 两侧各有两处正文引用，每处只出现一次键。

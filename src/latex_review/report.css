@@ -1412,3 +1412,42 @@ main {
   .live-toolbar-reading { gap:6px; }
   .live-toolbar-reading #translation-mode { min-width:0; }
 }
+
+.preview-side [aria-controls="reference-preview"] {
+  cursor:pointer;
+  text-decoration:underline dotted;
+  text-underline-offset:.18em;
+}
+.preview-side [aria-controls="reference-preview"]:is(:hover,:focus-visible,[aria-expanded="true"]) {
+  background:var(--accent-soft);
+  outline:2px solid var(--accent);
+  border-radius:3px;
+}
+#reference-preview {
+  position:fixed;
+  z-index:110;
+  width:max-content;
+  max-width:min(32rem, calc(100% - 16px));
+  overflow:auto;
+  overscroll-behavior:contain;
+  overflow-wrap:anywhere;
+  padding:14px 18px;
+  background:var(--paper);
+  border:1px solid var(--line);
+  border-radius:10px;
+  box-shadow:0 6px 26px #183a3026;
+  font:16px/1.6 var(--text);
+}
+#reference-preview :is(h1,h2,h3,h4) { font-size:1.15em; margin:0 0 .4em; }
+#reference-preview :is(p,figure,.node-equation) { margin:.35em 0; }
+#reference-preview .node-bibliography_entry { list-style:none; }
+#reference-preview img { max-width:100%; height:auto; }
+#reference-preview > button {
+  display:block;
+  margin:10px 0 0 auto;
+  padding:4px 8px;
+  color:var(--accent);
+  background:var(--accent-soft);
+  font:500 13px/1.5 var(--ui);
+}
+@media print { #reference-preview { display:none; } }

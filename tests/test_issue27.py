@@ -40,7 +40,11 @@ def test_bibliography_two_sides_missing_duplicate_and_no_semantic_change(tmp_pat
         comparison = compare_projects(before, after)
         report = write_report(before, after, comparison, tmp_path / "report", pdf_converter="")
     html = report.html.read_text(encoding="utf-8")
-    assert all(value not in html for value in ("旧作者", "旧题目", "2020", "新作者", "新题目", "2025"))
+    entries = json.loads(re.search(r'id="reference-data">(.*?)</script>', html, re.S)[1])
+    assert entries["old"]["same"] == {"author": "旧作者", "title": "旧题目", "year": "2020"}
+    assert entries["new"]["same"] == {"author": "新作者", "title": "新题目", "year": "2025"}
+    assert entries["new"]["partial"]["title"] == "仅有题目"
+    assert "absent" not in entries["new"]
     assert "partial" in html and "absent" in html
     assert comparison.document.summary.changes == 1
     assert comparison.document.summary.category_hits == {"citation": 1}
