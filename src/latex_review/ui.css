@@ -76,18 +76,33 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 }
 .brand-mark .ui-icon,.report-mark .ui-icon { width:20px; height:20px; }
 
-.translation-preferences { width:min(420px,90vw); padding:24px; border:0; border-radius:14px; color:inherit; background:white; box-shadow:0 20px 70px #14253c33; }
-.translation-preferences::backdrop { background:#14253c55; }
-.translation-preferences form, .translation-preferences label { display:grid; gap:6px; min-width:0; font-size:14px; }
-.translation-preferences form { gap:14px; grid-template-columns:minmax(0,1fr); }
+.translation-preferences {
+  box-sizing:border-box; width:min(480px,calc(100vw - 32px)); max-height:calc(100dvh - 32px);
+  padding:24px; border:0; border-radius:14px; color:var(--ink); background:var(--surface);
+  box-shadow:0 20px 70px #14253c33;
+}
+.translation-preferences::backdrop {
+  background:#14253c55;
+  -webkit-backdrop-filter:blur(6px);
+  backdrop-filter:blur(6px);
+}
+.translation-preferences form, .translation-preferences label { display:grid; gap:5px; min-width:0; font-size:14px; }
+.translation-preferences form { gap:12px; grid-template-columns:minmax(0,1fr); }
 .translation-preferences strong { font-size:18px; }
-.translation-preferences input, .translation-preferences select { box-sizing:border-box; width:100%; min-width:0; padding:8px; font:inherit; border:1px solid #bbc8d5; border-radius:6px; }
-.translation-preferences form div { display:flex; gap:10px; }
+.translation-preferences input, .translation-preferences select { box-sizing:border-box; width:100%; min-width:0; padding:8px; font:inherit; border:1px solid var(--border); border-radius:6px; }
+.translation-preferences form div { display:flex; gap:10px; align-items:end; }
 .translation-preferences form div:last-child { justify-content:flex-end; }
+.translation-preferences .service-picker label,.translation-preferences .model-settings label:first-child { flex:1; }
+.translation-preferences .model-settings label:last-child { flex:0 0 38%; }
 .translation-preferences button { white-space:nowrap; }
+.translation-preferences .add-profile,.translation-preferences .fetch-models { background:var(--accent-soft); color:var(--accent); }
 .translation-preferences button[type=submit] { background:var(--accent); color:white; }
-.translation-preferences small { color:#536478; line-height:1.6; }
+.translation-preferences small { color:var(--muted); font-size:12px; line-height:1.6; }
 .translation-preferences output:empty { display:none; }
+@media(max-width:440px) {
+  .translation-preferences { padding:16px; }
+  .translation-preferences .model-settings { display:grid; grid-template-columns:minmax(0,1fr); }
+}
 
 .paper-terms { width:min(820px,92vw); max-height:88vh; padding:22px; border:0; border-radius:14px; background:white; color:#203246; font-size:14px; }
 .paper-terms::backdrop { background:#14253c55; }

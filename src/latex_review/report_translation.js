@@ -396,40 +396,75 @@
     dialog.innerHTML = `
       <form autocomplete="off">
         <strong>翻译设置</strong>
+        <div class="service-picker">
+          <label>服务配置<select name="profile_id"></select></label>
+          <button type="button" class="add-profile">新增服务</button>
+        </div>
+        <label>服务名称<input name="profile_name" maxlength="64" placeholder="选填，默认使用主机名"></label>
         <label>Base URL<input name="base_url" type="url" placeholder="https://api.example.com/v1" required></label>
-        <label>API Key<input name="api_key" type="password" autocomplete="new-password" placeholder="留空使用该地址的钥匙串密钥"></label>
+        <label>API Key<input name="api_key" type="password" autocomplete="new-password"></label>
         <div><button type="button" class="fetch-models">获取模型</button>
           <select aria-label="可用模型" hidden></select></div>
-        <label>翻译模型<input name="model" placeholder="从列表选择或手动输入模型名" required></label>
-        <label>思考强度<select name="reasoning_effort">
-          <option value="">模型默认</option><option value="none">关闭 · none</option>
-          <option value="minimal">最低 · minimal</option><option value="low">低 · low</option>
-          <option value="medium">中 · medium</option><option value="high">高 · high</option>
-          <option value="xhigh">极高 · xhigh</option></select></label>
-        <small>仅选择模型支持的强度。密钥按地址保存在 macOS 钥匙串。保存后停止当前翻译，并将设置用于新启动的本地预览。</small>
+        <div class="model-settings">
+          <label>翻译模型<input name="model" placeholder="从列表选择或手动输入" required></label>
+          <label>思考强度<select name="reasoning_effort">
+            <option value="">模型默认</option><option value="none">关闭 · none</option>
+            <option value="minimal">最低 · minimal</option><option value="low">低 · low</option>
+            <option value="medium">中 · medium</option><option value="high">高 · high</option>
+            <option value="xhigh">极高 · xhigh</option></select></label>
+        </div>
+        <small>密钥按服务保存在 macOS 钥匙串。保存会停止当前翻译，并将所选服务用于当前和新启动的本地预览。</small>
         <output role="status"></output>
         <div><button type="button" class="dismiss">取消</button><button type="submit">保存并应用</button></div>
       </form>`;
     document.body.append(dialog);
     const form = dialog.querySelector('form');
-    const {base_url: address, api_key: key, model, reasoning_effort: effort} = form.elements;
+    const {profile_id: picker, profile_name: name, base_url: address, api_key: key, model, reasoning_effort: effort} = form.elements;
+    const add = dialog.querySelector('.add-profile');
     const list = dialog.querySelector('[aria-label="可用模型"]');
     const output = dialog.querySelector('output');
     const load = dialog.querySelector('.fetch-models');
+    let profiles = [];
     function clearList() {
       list.hidden = true;
       list.replaceChildren();
       output.textContent = '';
     }
-    address.oninput = () => { key.value = model.value = effort.value = ''; clearList(); };
+    function selectProfile(profile = {}) {
+      clearList();
+      key.value = '';
+      name.value = profile.profile_name || '';
+      address.value = profile.base_url || '';
+      model.value = profile.model || '';
+      effort.value = profile.reasoning_effort || '';
+      key.placeholder = profile.profile_id ? '留空使用此服务已保存的密钥' : '请输入此服务的密钥';
+      add.hidden = !profile.profile_id;
+    }
+    add.onclick = () => {
+      picker.value = '';
+      selectProfile();
+      name.focus();
+    };
+    picker.onchange = () => selectProfile(profiles.find(profile => profile.profile_id === picker.value));
+    address.oninput = () => {
+      key.value = model.value = effort.value = '';
+      key.placeholder = '请输入此地址的密钥';
+      clearList();
+    };
     key.oninput = clearList;
     list.onchange = () => { model.value = list.value; effort.value = ''; };
     model.oninput = () => { list.selectedIndex = 0; effort.value = ''; };
     button.onclick = async () => {
       try {
-        const {settings} = await api('status');
-        clearList();
-        for (const [name, value] of Object.entries(settings)) form.elements[name].value = value;
+        const data = await api('settings');
+        profiles = data.profiles;
+        picker.replaceChildren(...profiles.map(profile => new Option(
+          profile.profile_name + ' · ' + profile.model + (profile.profile_id === data.active_profile ? '（当前）' : ''),
+          profile.profile_id
+        )), new Option('新服务', ''));
+        const current = profiles.find(profile => profile.profile_id === data.active_profile);
+        picker.value = current?.profile_id || '';
+        selectProfile(current || data.settings);
         dialog.showModal();
       } catch (error) { showStatus(error.message); }
     };

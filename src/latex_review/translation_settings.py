@@ -2,6 +2,7 @@
 from dataclasses import replace
 from hashlib import sha256
 import json
+import sys
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import Request, build_opener
@@ -13,8 +14,12 @@ from .translation import TranslationConfig, TranslationError, _NoRedirect
 _SERVICE = "LaTeX Review Translation"
 
 
-def keychain_key(address, new_key=""):
-    account = sha256(address.encode()).hexdigest()
+def supported():
+    return sys.platform == "darwin"
+
+
+def keychain_key(identity, new_key=""):
+    account = sha256(identity.encode()).hexdigest()
     try:
         from keyring.backends.macOS import Keyring
         store = Keyring()
@@ -28,6 +33,13 @@ def keychain_key(address, new_key=""):
     if not key:
         raise TranslationError("请为此 Base URL 输入 API Key。")
     return key
+
+
+def profile_key(profile_id, address, new_key=""):
+    # Keep legacy Keychain accounts readable. A new profile never inherits
+    # another profile's credential, even when their endpoints are identical.
+    account = address if profile_id == "legacy" else profile_id + "\0" + address
+    return keychain_key(account, new_key)
 
 
 def _address(body):
@@ -52,37 +64,100 @@ def configured(body, default):
     values["base_url"] = _address(body)
     config = TranslationConfig.from_mapping(values)
     # Empty environment names are reserved for runtime-only Keychain credentials.
-    return replace(default or config, **settings(config), api_key_env="")
+    return replace(default or config, **settings(config), api_key_env="", profile_id=body.get("profile_id", "legacy"))
 
 
 def preferences():
     return global_config_path().with_name("translation-web.json")
 
 
+def _profile(config, name):
+    return {"profile_id": config.profile_id, "profile_name": name.strip() or urlsplit(config.base_url).netloc,
+            **settings(config)}
+
+
+def _read_profiles():
+    """Return only validated, public fields, including for a pre-profile installation."""
+    from .local_state import read_json
+
+    try:
+        data = read_json(preferences())
+        if data is None:
+            return "", {}
+        if "profiles" not in data:
+            config = configured({**data, "profile_id": "legacy"}, None)
+            return "legacy", {"legacy": _profile(config, "")}
+        profiles = {}
+        for item in data["profiles"]:
+            profile_id = item["profile_id"]
+            if not isinstance(profile_id, str) or not profile_id or profile_id in profiles:
+                raise ValueError()
+            profiles[profile_id] = _profile(configured(item, None), item.get("profile_name", ""))
+        active = data["active_profile"]
+        if active not in profiles:
+            raise ValueError()
+        return active, profiles
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        raise TranslationError("无法读取用户翻译设置，请检查 translation-web.json。") from None
+
+
 def load_preferences(default):
     try:
-        return configured(json.loads(preferences().read_text()), default)
-    except (OSError, ValueError, TypeError, AttributeError):
+        active, profiles = _read_profiles()
+        return configured(profiles[active], default) if active else default
+    except TranslationError:
         return default
 
 
-def save_preferences(config, key):
+def dialog_settings(current):
+    _, profiles = _read_profiles()
+    return {"profiles": list(profiles.values()), "active_profile": current.profile_id if current else "",
+            "settings": settings(current)}
+
+
+def select_profile(body, key, current):
+    # Older reports submit a flat form without an ID. New forms use an explicit
+    # empty ID for a new profile, even if another one uses the same URL.
+    profile_id = body.get("profile_id", current.profile_id if current else "")
+    if profile_id:
+        _, profiles = _read_profiles()
+        if profile_id not in profiles:
+            raise TranslationError("服务配置已变更，请重新打开翻译设置。")
+        saved = profiles[profile_id]
+        body = {**saved, **body}
+        if not key and _address(body) != saved["base_url"]:
+            raise TranslationError("请为此 Base URL 输入 API Key。")
+    elif not key:
+        raise TranslationError("请为此 Base URL 输入 API Key。")
+    return {**body, "profile_id": profile_id or uuid4().hex}
+
+
+def save_preferences(config, key, name=""):
+    from .local_state import file_lock, write_json
+
     path = preferences()
-    temp = path.with_suffix("." + uuid4().hex)
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        temp.write_text(json.dumps(settings(config)))
-        keychain_key(config.base_url, key)
-        temp.replace(path)
+        # Multiple preview workers share the file. Merge only the edited profile.
+        with file_lock(path.with_suffix(".lock")):
+            _, profiles = _read_profiles()
+            profile = _profile(config, name)
+            if not name.strip():
+                names = {p["profile_name"] for pid, p in profiles.items() if pid != config.profile_id}
+                host = profile["profile_name"]
+                index = 2
+                while profile["profile_name"] in names:
+                    profile["profile_name"] = f"{host} ({index})"
+                    index += 1
+            profiles[config.profile_id] = profile
+            profile_key(config.profile_id, config.base_url, key)
+            write_json(path, {"active_profile": config.profile_id, "profiles": list(profiles.values())})
     except OSError:
         raise TranslationError("无法写入用户翻译设置。") from None
-    finally:
-        temp.unlink(missing_ok=True)
 
 
 def models(body, key):
     address = _address(body)
-    key = key or keychain_key(address)
+    key = key or profile_key(body.get("profile_id", "legacy"), address)
     request = Request(address + "/models", headers={"Authorization": "Bearer " + key})
     try:
         with build_opener(_NoRedirect()).open(request, timeout=15) as response:
