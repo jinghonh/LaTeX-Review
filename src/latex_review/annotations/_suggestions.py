@@ -2,16 +2,20 @@
 from copy import deepcopy
 import difflib
 import hashlib
+from functools import cache
 from importlib.resources import files
 import json
 import os
 from pathlib import Path
 import tempfile
 
-from jsonschema import Draft7Validator
-
 SCHEMA = json.loads(files('latex_review').joinpath('schemas/annotation-suggestion.schema.json').read_text(encoding='utf-8'))
-_validator = Draft7Validator(SCHEMA)
+
+
+@cache
+def _validator():
+    from jsonschema import Draft7Validator
+    return Draft7Validator(SCHEMA)
 
 
 def delivery_script():
@@ -28,7 +32,7 @@ def error(message):
 
 def validate(value):
     from ._validation import _integer
-    if not _validator.is_valid(value):
+    if not _validator().is_valid(value):
         error('建议字段、应用状态或源码区间无效')
     span = value.get('source_span')
     if span is not None:

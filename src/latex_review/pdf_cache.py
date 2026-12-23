@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 import fcntl
+from contextvars import ContextVar
 from functools import lru_cache
 from hashlib import sha256
 import json
@@ -76,15 +77,46 @@ def valid_png(data: bytes) -> bool:
     return False
 
 
+_batch = ContextVar('pdf_conversion_batch', default=None)
+
+
+@contextmanager
+def conversion_batch(project_root=None):
+    """Reuse a probe only within this build, never across concurrent papers."""
+    token = _batch.set((project_root, {}, set()))
+    try:
+        yield
+    finally:
+        _batch.reset(token)
+
+
+def _identity(converter, timeout):
+    batch = _batch.get()
+    if batch is None:
+        return converter_identity(converter, timeout)
+    path = Path(converter).resolve(strict=True)
+    st = path.stat()
+    key = (path, st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns, timeout)
+    probes = batch[1]
+    if key not in probes:
+        probes[key] = converter_identity(str(path), timeout)
+    return probes[key]
+
+
 @contextmanager
 def _cache(directory: Path):
     # An ordinary output is its own scope; .latex-review outputs share only that paper.
     output = directory.absolute()
     root = next((p for p in (output, *output.parents) if p.name == '.latex-review'), output)
+    batch = _batch.get()
+    if root == output and root.name != '.latex-review' and batch and batch[0] is not None:
+        # External/readonly outputs are promoted from a different stage on each save.
+        from .project_profile import directory as project_directory
+        root = project_directory(batch[0])
     cache = root / 'pdf-cache'
     if any(p.is_symlink() for p in (cache, *cache.parents)):
         raise OSError('PDF cache path contains a symlink')
-    cache.mkdir(exist_ok=True)
+    cache.mkdir(parents=True, exist_ok=True, mode=0o700)
     fd = os.open(cache / '.lock', os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
@@ -121,10 +153,14 @@ def converted(pdf: Path, directory: Path, converter: str, parameters: dict, prod
     """Serialize misses; publish only checked results. Conversion uses the hashed snapshot."""
     content = pdf.read_bytes()
     key = sha256(json.dumps({'implementation': IMPLEMENTATION, 'pdf': sha256(content).hexdigest(),
-                            'converter': converter_identity(converter, version_timeout), 'parameters': parameters},
+                            'converter': _identity(converter, version_timeout), 'parameters': parameters},
                            sort_keys=True, separators=(',', ':')).encode()).hexdigest()
     with _cache(directory) as cache:
-        _prune(cache)
+        batch = _batch.get()
+        if batch is None or cache not in batch[2]:
+            _prune(cache)
+            if batch is not None:
+                batch[2].add(cache)
         entry = cache / (key + '.bin')
         try:
             s = entry.lstat()

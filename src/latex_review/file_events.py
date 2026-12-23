@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import stat
 from pathlib import Path
 from threading import Condition, Event, Thread
 import time
@@ -22,6 +23,7 @@ class ProjectEvents:
         self.stop = Event()
         self.ready = Event()
         self.generation = 0
+        self.style_files = {}
         self.warning = ''
         self.force_polling = force_polling
         self.thread = Thread(target=self._run, daemon=True)
@@ -48,6 +50,33 @@ class ProjectEvents:
                 values.append(None)
         return tuple(values)
 
+    @staticmethod
+    def _metadata(path):
+        try:
+            link = path.lstat()
+            value = path.stat() if stat.S_ISLNK(link.st_mode) else link
+            return (value.st_dev, value.st_ino, value.st_size, value.st_mtime_ns,
+                    value.st_ctime_ns, link.st_ino, link.st_mtime_ns)
+        except FileNotFoundError:
+            return None
+
+    def _refresh(self, previous, paths):
+        # A directory notice may aggregate descendants. Individual writes only
+        # need metadata for their own paths. The periodic audit remains active.
+        changed = False
+        for name in set(paths):
+            path = Path(name)
+            if (path.is_dir() or path.is_symlink() or not path.exists()
+                    or str(path.parent) not in previous and path.parent != self.root):
+                return self.snapshot()
+            value = self._metadata(path)
+            if previous.get(name) != value:
+                if not changed:
+                    previous = previous.copy()
+                    changed = True
+                previous[name] = value
+        return previous
+
     def snapshot(self) -> dict:
         """Never read contents. Include inode/ctime for atomic or timestamp-preserving saves."""
         result = {"extra_files": self.extra_snapshot()}
@@ -60,18 +89,17 @@ class ProjectEvents:
                 path = folder / name
                 if not self.relevant(path):
                     continue
-                try:
-                    value = path.stat()
-                    link = path.lstat()
-                    result[str(path)] = (value.st_dev, value.st_ino, value.st_size,
-                                         value.st_mtime_ns, value.st_ctime_ns,
-                                         link.st_ino, link.st_mtime_ns)
-                except FileNotFoundError:
-                    result[str(path)] = None
+                result[str(path)] = self._metadata(path)
         return result
 
-    def _changed(self):
+    def _styles(self, snapshot):
+        self.style_files = {name: info for name, info in snapshot.items()
+                            if name.lower().endswith(('.cls', '.sty', '.clo', '.bst'))}
+
+    def _changed(self, snapshot=None):
         with self.condition:
+            if snapshot is not None:
+                self._styles(snapshot)
             self.generation += 1
             self.condition.notify_all()
 
@@ -82,14 +110,14 @@ class ProjectEvents:
             previous = self.snapshot()
         except OSError:
             previous = None
-        self._changed()
+        self._changed(previous)
         self.ready.set()
         while not self.stop.is_set():
             try:
                 current = self.snapshot()
                 if current != previous or self.warning != fallback_warning:
                     self.warning = fallback_warning
-                    self._changed()
+                    self._changed(current)
                 previous = current
             except OSError as exc:
                 self.warning = '文件检查失败，预览可能过期：' + str(exc)
@@ -107,6 +135,7 @@ class ProjectEvents:
                 previous = self.snapshot()
                 identity = self.root.stat().st_ino
                 extra = self.extra_snapshot()
+                self._styles(previous)
                 self.ready.set()
                 audited = time.monotonic()
                 while not self.stop.is_set():
@@ -118,9 +147,9 @@ class ProjectEvents:
                             # any directory, not just the root. Confirm changes
                             # using the same metadata-only fence as the audit;
                             # excluded output writes must not cause rebuilds.
-                            current = self.snapshot()
+                            current = self._refresh(previous, paths)
                             if current != previous:
-                                self._changed()
+                                self._changed(current)
                             previous = current
                     current_extra = self.extra_snapshot()
                     if current_extra != extra:
@@ -131,7 +160,7 @@ class ProjectEvents:
                     if time.monotonic() - audited >= self.audit_interval:
                         current = self.snapshot()
                         if current != previous:
-                            self._changed()
+                            self._changed(current)
                         previous = current
                         audited = time.monotonic()
         except Exception as exc:

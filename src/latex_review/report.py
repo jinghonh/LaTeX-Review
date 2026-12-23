@@ -126,28 +126,39 @@ def _write_managed(directory: Path, relative: Path, *, content: bytes | None = N
             if stat.S_ISLNK(existing.st_mode) or not stat.S_ISREG(existing.st_mode):
                 raise ReportPathError("报告目标是链接或非普通文件")
         temporary_name = f".latex-review-{secrets.token_hex(12)}.tmp"
-        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
-        try:
-            temporary_fd = os.open(temporary_name, flags, 0o644, dir_fd=parent_fd)
-        except OSError as exc:
-            raise ReportPathError("报告暂存文件无法安全创建") from exc
-        temporary = temporary_name
-        with os.fdopen(temporary_fd, "wb") as output:
-            if content is not None:
-                output.write(content)
-            elif source is not None:
-                with source.open("rb") as input_file:
-                    shutil.copyfileobj(input_file, output)
-            else:
-                raise ValueError("缺少写入内容")
-        if relative.parts[0] in {"assets", "previews", "pages"}:
-            from .resource_cache import deduplicate_resource
-            deduplicate_resource(directory / relative.parent / temporary)
+        shared = relative.parts[0] in {"assets", "previews", "pages"}
+        linked = False
+        if shared:
+            from .resource_cache import link_cached
+            linked = link_cached(directory / relative.parent / temporary_name, parent_fd,
+                                 source=source, content=content)
+        if linked:
+            temporary = temporary_name
+        else:
+            flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+            try:
+                temporary_fd = os.open(temporary_name, flags, 0o644, dir_fd=parent_fd)
+            except OSError as exc:
+                raise ReportPathError("报告暂存文件无法安全创建") from exc
+            temporary = temporary_name
+            with os.fdopen(temporary_fd, "wb") as output:
+                if content is not None:
+                    output.write(content)
+                elif source is not None:
+                    with source.open("rb") as input_file:
+                        shutil.copyfileobj(input_file, output)
+                else:
+                    raise ValueError("缺少写入内容")
+            if shared:
+                from .resource_cache import deduplicate_resource
+                deduplicate_resource(directory / relative.parent / temporary)
         try:
             os.replace(temporary, name, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
         except OSError as exc:
             raise ReportPathError("报告目标无法安全替换") from exc
-        temporary = None
+        # POSIX rename may leave both names when they already share an inode.
+        if not linked:
+            temporary = None
         return directory / relative
     finally:
         if temporary is not None:
@@ -286,6 +297,8 @@ def _pdf_preview(source: Path, directory: Path, relative: Path,
 
 def _figure_assets(old: ParsedProject | None, new: ParsedProject, directory: Path,
                    converters: tuple[tuple[str, str], ...], timeout: float) -> tuple[dict[tuple[str, str], str], list[Diagnostic]]:
+    from .resource_cache import prune_resources
+    prune_resources(directory)
     html: dict[tuple[str, str], str] = {}
     diagnostics: list[Diagnostic] = []
     for side, project in (("old", old), ("new", new)):
@@ -606,7 +619,11 @@ def write_report(old: ParsedProject, new: ParsedProject, comparison: ComparisonR
         converters = _pdf_converters((old.expanded.source, new.expanded.source), directory)
     else:
         converters = (("pdftoppm", pdf_converter),) if pdf_converter else ()
-    figure_html, asset_diagnostics = _figure_assets(old, new, directory, converters, conversion_timeout)
+    from .pdf_cache import conversion_batch
+    current = new.expanded.source
+    project_root = current.worktree_origin or (current.root if current.identity.kind != 'git' else None)
+    with conversion_batch(project_root):
+        figure_html, asset_diagnostics = _figure_assets(old, new, directory, converters, conversion_timeout)
     from .fragment_render import render_fragment
     fragment_diagnostics = []
     known_math = MATH_COMMANDS | {"begin", "end", "label", "tag", "notag", "nonumber", "text", "operatorname"}

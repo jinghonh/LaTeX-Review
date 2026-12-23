@@ -81,7 +81,17 @@ def test_hover_pin_switch_and_leave(references):
     expect(popup.locator('button')).to_be_hidden()
     panel.locator('[data-ref-key=absent]').click()
     expect(popup).to_contain_text('未找到引用目标')
-    panel.get_by_text('Filler text.', exact=False).first.click(position={'x': 5, 'y': 10})
+    # The popup may overlap the first line. Click exposed text in this same
+    # paragraph without making Playwright scroll its top behind the sticky bar.
+    point = panel.locator('p').filter(has_text='Filler text.').first.evaluate('''p=>{
+        const rect=p.getBoundingClientRect();
+        for(let y=Math.max(0,rect.top)+10;y<Math.min(innerHeight,rect.bottom);y+=20){
+          for(let x=rect.left+8;x<rect.right;x+=30)
+            if(p.contains(document.elementFromPoint(x,y)))return [x,y];
+        }
+    }''')
+    assert point, 'the popup must leave surrounding prose accessible'
+    page.mouse.click(*point)
     expect(popup).to_be_hidden()
     if page.locator('#layout-mode').count():
         page.locator('#layout-mode').select_option('compare')

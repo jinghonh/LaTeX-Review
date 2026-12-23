@@ -3,13 +3,12 @@
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, is_dataclass
+from functools import cache
 from importlib.resources import files
 import json
 from pathlib import PurePosixPath, PureWindowsPath
 from types import MappingProxyType
 from typing import Literal, Mapping
-
-from jsonschema import Draft202012Validator
 
 SCHEMA_VERSION = "1.1"
 Category = Literal["text", "equation", "figure", "table", "citation", "comment", "move"]
@@ -206,12 +205,18 @@ def _ordered(value: object) -> object:
     return value
 
 
+@cache
+def _validator(name):
+    from jsonschema import Draft202012Validator
+    schema = json.loads(files("latex_review").joinpath("schemas", name).read_text(encoding="utf-8"))
+    return Draft202012Validator(schema)
+
+
 def validate_document(value: ReviewDocument | DiagnosticsDocument | dict) -> None:
     """验证 JSON Schema 和跨字段计数规则。"""
     data = json.loads(json.dumps(_ordered(value), ensure_ascii=False))
     name = "diagnostics.schema.json" if isinstance(value, DiagnosticsDocument) or "entry" not in data else "diff.schema.json"
-    schema = json.loads(files("latex_review").joinpath("schemas", name).read_text(encoding="utf-8"))
-    Draft202012Validator(schema).validate(data)
+    _validator(name).validate(data)
     if name == "diff.schema.json":
         for side in ("nodes_old", "nodes_new"):
             nodes = data[side]

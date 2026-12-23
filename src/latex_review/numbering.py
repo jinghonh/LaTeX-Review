@@ -105,15 +105,18 @@ class _Counters:
 
 def _compiled_labels(project: ParsedProject) -> dict[str, str]:
     """Only read root-contained, current aux files. Never execute their contents."""
-    source = project.expanded.source
-    root = source.root.resolve()
-    entry = source.entry
+    files = {origin.origin.file for node in project.nodes for origin in node.origins if origin.origin.file}
+    return current_labels(project.expanded, files)
+
+
+def current_labels(expanded, files):
     from pathlib import Path
+    root = expanded.source.root.resolve()
+    entry = expanded.source.entry
     stem = Path(entry).with_suffix('.aux')
     candidates = (root / stem, root / 'build' / stem, root / 'build' / stem.name)
-    inputs = {root / entry, *(root / origin.origin.file for node in project.nodes for origin in node.origins
-                              if origin.origin.file)}
-    inputs.update(root / dependency.file for dependency in project.expanded.dependencies
+    inputs = {root / entry, *(root / file for file in files)}
+    inputs.update(root / dependency.file for dependency in expanded.dependencies
                   if dependency.kind in {'input', 'include'})
     try:
         newest = max(path.stat().st_mtime_ns for path in inputs if path.is_file())

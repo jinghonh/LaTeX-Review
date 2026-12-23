@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
-from functools import lru_cache
+from collections import OrderedDict
+from sys import getsizeof
+from threading import Lock
 from html import escape
 import re
 from typing import Mapping
@@ -62,13 +64,19 @@ class PreviewResult:
         body = '<body class="' + _e(body_class) + '">' if body_class else '<body>'
         from importlib.resources import files
         position_script = files('latex_review').joinpath('reading_position.js').read_text(encoding='utf-8')
+        math_scripts = self._math_scripts
+        if 'live-view' in body_class.split():
+            math_scripts = math_scripts.replace('/* deferred MathJax URL */', repr(_MATHJAX_URL))
+        else:
+            math_scripts += (f'<script async src="{_MATHJAX_URL}" onload="mathDependencyReady()" '
+                             'onerror="mathDependencyFailed()"></script>')
         return f'''<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{_e(title)}</title>
 <style>{self._style}{style}</style>{head}</head>{body}
 {before_main}
 <main>{self._content}{main_end}</main>
-{after_main}<script>{position_script}</script>{scripts_before_math}{self._math_scripts}{scripts_after_math}
+{after_main}<script>{position_script}</script>{scripts_before_math}{math_scripts}{scripts_after_math}
 </body></html>'''
 
     def anchors(self) -> set[str]:
@@ -262,8 +270,75 @@ def _math_preview(raw: str, project: ParsedProject, side: str, source: SourceLoc
     return rendered
 
 
-@lru_cache(maxsize=2048)
+@dataclass(frozen=True, slots=True)
+class _InlineNode:
+    # Do not retain a TeX context (document, command classes, parent links)
+    # for every cached sentence. References are resolved against each project.
+    name: str
+    children: tuple
+    raw: str
+    unknown: bool
+
+
+def _inline_node(node):
+    # plasTeX can emit a Text subclass (with document links) for each
+    # character. Coalesce only adjacent text, keeping command boundaries.
+    name = str.__str__(str(getattr(node, 'nodeName', '')))
+    raw = ''
+    if name in CITATION_COMMANDS or name in REFERENCE_COMMANDS or name in ('math', 'displaymath'):
+        raw = str.__str__(str(getattr(node, 'preview_raw', None) or getattr(node, 'source', '')))
+    children, text = [], []
+    for child in getattr(node, 'childNodes', ()):
+        if getattr(child, 'nodeName', '') == '#text':
+            text.append(str(child))
+            continue
+        if text:
+            children.append(_InlineNode('#text', (), ''.join(text), False))
+            text.clear()
+        children.append(_inline_node(child))
+    if text:
+        children.append(_InlineNode('#text', (), ''.join(text), False))
+    return _InlineNode(name, tuple(children), raw, type(node).__module__ == 'plasTeX.Context')
+
+
+_DOM_CACHE = OrderedDict()
+_DOM_LOCK = Lock()
+_DOM_BYTES = 0
+_DOM_MAX_BYTES = 12 * 1024 * 1024
+
+
+def release_dom_cache():
+    global _DOM_BYTES
+    with _DOM_LOCK:
+        _DOM_CACHE.clear()
+        _DOM_BYTES = 0
+
+
+def _node_size(node):
+    return (getsizeof(node) + getsizeof(node.name) + getsizeof(node.raw) + getsizeof(node.children)
+            + sum(_node_size(child) for child in node.children))
+
+
 def _parse_dom(raw: str):
+    global _DOM_BYTES
+    if len(raw) > 4096:
+        return _parse_fragment(raw)
+    with _DOM_LOCK:
+        if raw in _DOM_CACHE:
+            _DOM_CACHE.move_to_end(raw)
+            return _DOM_CACHE[raw][0]
+    value = _parse_fragment(raw)
+    size = getsizeof(raw) + _node_size(value)
+    with _DOM_LOCK:
+        if raw not in _DOM_CACHE and size <= _DOM_MAX_BYTES:
+            _DOM_CACHE[raw] = value, size
+            _DOM_BYTES += size
+            while len(_DOM_CACHE) > 2048 or _DOM_BYTES > _DOM_MAX_BYTES:
+                _DOM_BYTES -= _DOM_CACHE.popitem(last=False)[1][1]
+    return value
+
+
+def _parse_fragment(raw: str):
     # 正文解析只接收公式占位；公式原文由数学预览规则处理。
     formulas = []
     pieces = []
@@ -314,14 +389,15 @@ def _parse_dom(raw: str):
         for child in getattr(node, "childNodes", ()):
             restore(child)
     restore(document)
-    return next((child for child in document.childNodes if getattr(child, "nodeName", "") == "document"), document)
+    root = next((child for child in document.childNodes if getattr(child, "nodeName", "") == "document"), document)
+    return _inline_node(root)
 
 
-def _dom_html(node: object, project: ParsedProject, side: str, inline: list[ParsedNode], cursors: dict[str, int],
+def _dom_html(node: _InlineNode, project: ParsedProject, side: str, inline: list[ParsedNode], cursors: dict[str, int],
               diagnostics: list[Diagnostic], source: SourceLocation | None) -> str:
-    name = getattr(node, "nodeName", "")
+    name = node.name
     if name == "#text":
-        return _e(str(node))
+        return _e(node.raw)
     if name in {"&", "%", "_", "#", "$"}:
         return _e(name)
     if name == "sep":
@@ -340,7 +416,7 @@ def _dom_html(node: object, project: ParsedProject, side: str, inline: list[Pars
         index = cursors.get(kind, 0)
         item = candidates[index] if index < len(candidates) else None
         cursors[kind] = index + 1
-        raw = item.review.raw_latex if item else str(getattr(node, "preview_raw", getattr(node, "source", "")))
+        raw = item.review.raw_latex if item else node.raw
         anchor = f' id="{_e(_anchor(side, item.review.id))}" data-node-id="{_e(item.review.id)}"' if item else ""
         if kind == "inline_math":
             return f"<span{anchor}>{_math_preview(raw, project, side, item.review.source if item else SourceLocation(None, None, None, confidence=0, uncertainty_reason='公式来源不确定'), diagnostics, False)}</span>"
@@ -361,10 +437,10 @@ def _dom_html(node: object, project: ParsedProject, side: str, inline: list[Pars
             return _citation_html(tuple(keys), project, side, anchor, name == "citeauthor")
         key = keys[0].strip() if keys else ""
         return _reference_html(key, raw, project, side, anchor)
-    if type(node).__module__ == "plasTeX.Context":
+    if node.unknown:
         return '<span class="preview-unavailable">此处暂无法预览</span>'
     children = "".join(_dom_html(child, project, side, inline, cursors, diagnostics, source)
-                       for child in getattr(node, "childNodes", ()))
+                       for child in node.children)
     if name in {"#document", "document", "par", "bgroup", "group"}:
         return children
     if name in {"textbf", "bf"}:
@@ -572,12 +648,12 @@ def _inline_html(raw: str, project: ParsedProject, side: str, inline: list[Parse
         dom = _parse_dom(raw)
         if diagnostics is not None:
             unknown = set()
-            def collect(node: object) -> None:
-                if type(node).__module__ == "plasTeX.Context":
-                    name = getattr(node, "nodeName", "")
+            def collect(node: _InlineNode) -> None:
+                if node.unknown:
+                    name = node.name
                     if name not in _INLINE_SAFE and re.search(r"\\" + re.escape(name) + r"(?![A-Za-z@])", raw):
                         unknown.add(name)
-                for child in getattr(node, "childNodes", ()):
+                for child in node.children:
                     collect(child)
             collect(dom)
             for name in sorted(unknown):
@@ -1083,8 +1159,7 @@ figcaption,.table-caption{{font-style:italic}}.asset,.fallback-label{{color:#755
     content = f'{old_side}{new_side}'
     from importlib.resources import files
     math_script = files("latex_review").joinpath("math_render.js").read_text(encoding="utf-8")
-    math_scripts = ('<script>\n' + math_script + '\n</script>\n'
-                    + f'<script async src="{_MATHJAX_URL}" onload="mathDependencyReady()" onerror="mathDependencyFailed()"></script>')
+    math_scripts = '<script>\n' + math_script + '\n</script>\n'
     result = PreviewResult("", tuple(diagnostics), style, content, math_scripts)
     composed = result.compose()
     from .preview_fragments import bind_fragments

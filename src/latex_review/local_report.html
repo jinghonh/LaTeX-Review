@@ -21,18 +21,30 @@ iframe { display:block; width:100%; flex:1; min-height:0; border:0; }
 <iframe title="__TITLE__" src="__WORKER_BASE__/report.html" referrerpolicy="no-referrer"></iframe>
 <script>
 const generation=__GENERATION__;
-async function refreshWorker(){
-  try{
-    const response=await fetch('/api/v1/papers');
-    if(!response.ok)return;
-    const {papers}=await response.json();
-    const paper=papers.find(p=>p.paper_id==='__PAPER_ID__');
-    const slot=paper?.slots?.__KIND__;
-    if(slot?.state==='ready'&&slot.generation!==generation)location.reload();
-  }catch{}
+const frame=document.querySelector('iframe');
+let lastStatus=0,checking=false;
+function acceptGeneration(current){
+  if(!current)return;
+  lastStatus=Date.now();
+  const reader=frame.contentWindow;
+  if(current!==generation && !reader.reviewAnnotations?.isBusy() &&
+     reader.reviewAnnotationDelivery?.saveDrafts()!==false)location.reload();
 }
-refreshWorker();
-setInterval(refreshWorker,2000);
+window.addEventListener('message',event=>{
+  if(event.source===frame.contentWindow && event.origin===location.origin)
+    acceptGeneration(event.data?.readingGeneration);
+});
+// Older and plain HTML reports do not run the reader's status loop.
+async function refreshWorker(){
+  if(document.hidden||checking||Date.now()-lastStatus<4000)return;
+  checking=true;
+  try{
+    const response=await fetch('__WORKER_BASE__/api/reading-status?generation=1',{cache:'no-store'});
+    if(response.ok)acceptGeneration((await response.json()).generation);
+  }catch{}finally{checking=false;}
+}
+document.addEventListener('visibilitychange',refreshWorker);
+setInterval(refreshWorker,4500);
 </script>
 </body>
 </html>

@@ -11,7 +11,7 @@ import gzip
 import io
 import zlib
 from functools import partial
-from threading import RLock
+from threading import Lock, RLock
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import signal
@@ -25,7 +25,38 @@ from .translation_session import TranslationSession
 from . import translation_settings as preferences
 
 
+_PREVIEW_WIDTHS = {f'preview={size}': size for size in (480, 640, 800, 864, 960, 1080, 1280, 1600, 1920)}
+_preview_lock = Lock()
+
+
+def _image_preview(stream, width):
+    """Bound decoded memory to one still image per worker. Leave the file intact."""
+    try:
+        from PIL import Image
+    except ImportError:
+        return None
+    try:
+        with _preview_lock, Image.open(stream, formats=('PNG', 'JPEG')) as image:
+            if (image.width <= width or image.width * image.height > 12_000_000
+                    or image.mode not in ('RGB', 'RGBA', 'L', 'LA')
+                    or getattr(image, 'is_animated', False)
+                    or image.getexif().get(274, 1) != 1 or 'transparency' in image.info):
+                return None
+            image.thumbnail((width, image.height), Image.Resampling.BICUBIC)
+            result = io.BytesIO()
+            image.save(result, image.format, quality=94,
+                       icc_profile=image.info.get('icc_profile'))
+            result.seek(0)
+            return result
+    except (OSError, ValueError, SyntaxError, Image.DecompressionBombError):
+        return None
+
+
 class ReportHandler(SimpleHTTPRequestHandler):
+    def log_request(self, code='-', size='-'):
+        if code != 200 or urlsplit(self.path).path != '/api/reading-status':
+            super().log_request(code, size)
+
     def _local_request(self) -> bool:
         expected = f"127.0.0.1:{self.server.server_port}"
         origin = self.headers.get("Origin")
@@ -34,11 +65,24 @@ class ReportHandler(SimpleHTTPRequestHandler):
             return False
         return True
 
+    def _gzip(self):
+        for item in self.headers.get('Accept-Encoding', '').lower().split(','):
+            encoding, _, params = item.strip().partition(';')
+            if encoding.strip() == 'gzip':
+                try:
+                    return not params or float(params.strip().removeprefix('q=')) > 0
+                except ValueError:
+                    return False
+        return False
+
     def _json(self, value: dict, status: int = 200):
         content = json.dumps(value, ensure_ascii=False).encode()
-        compressed = len(content) > 16384 and 'gzip' in self.headers.get('Accept-Encoding', '')
+        compressed = len(content) > 16384 and self._gzip()
         if compressed:
             content = gzip.compress(content, compresslevel=1)
+        self._json_bytes(content, status, compressed)
+
+    def _json_bytes(self, content, status, compressed):
         self.send_response(status)
         if compressed:
             self.send_header('Content-Encoding', 'gzip')
@@ -56,6 +100,26 @@ class ReportHandler(SimpleHTTPRequestHandler):
             if not self._local_request():
                 return
             return self._json({"nonce": self.server.local_nonce, "pid": __import__("os").getpid()})
+        if path == "/api/reading-status":
+            if not self._local_request():
+                return
+            from .local_state import read_json
+            state = {'generation': getattr(self.server, 'local_nonce', None)}
+            if not urlsplit(self.path).query:
+                state.update(self.server.annotation_jobs.active())
+                try:
+                    state['live'] = read_json(Path(self.directory) / 'live-status.json')
+                    change = getattr(self.server, 'live_change', None)
+                    if (change and state['live'] and state['live']['revision'] == change['revision']
+                            and self.headers.get('X-LaTeX-Review-Revision') == str(change['revision'] - 1)):
+                        state['live']['change'] = change
+                    if not state['jobs'] and self.server.annotation_cached_session:
+                        state['annotations'] = self._annotation_session().metadata()
+                except (OSError, ValueError, TypeError, KeyError):
+                    # Directory promotion can briefly hide a manifest. An active
+                    # job must never block a progress read behind its write lock.
+                    pass
+            return self._json(state)
         if path == "/api/report":
             if not self._local_request():
                 return
@@ -183,7 +247,24 @@ class ReportHandler(SimpleHTTPRequestHandler):
                 return self._json(self.server.annotation_jobs.snapshot(path.rsplit('/', 1)[-1]))
             session = self._annotation_session()
             if path == "/api/annotations/content":
-                self._json(session.content)
+                content = session.content
+                if self.headers.get('X-LaTeX-Review-Content') == 'shared-text-v1':
+                    # Only cooperating local readers opt in. Keep manifests, CLI,
+                    # portable exports and version hashes on the full contract.
+                    packed = getattr(content, 'compressed_view', None)
+                    if packed is None:
+                        pool = {}
+                        units = []
+                        for unit in content['units']:
+                            index = pool.setdefault(unit['raw_latex'], len(pool))
+                            units.append({**unit, 'raw_latex': index})
+                        view = {**content, 'units': units, 'raw_texts': list(pool)}
+                        encoded = json.dumps(view, ensure_ascii=False, separators=(',', ':')).encode()
+                        packed = content.compressed_view = gzip.compress(encoded, compresslevel=1)
+                    compressed = self._gzip()
+                    self._json_bytes(packed if compressed else gzip.decompress(packed), 200, compressed)
+                else:
+                    self._json(content)
             elif path == "/api/annotations/status":
                 from .annotation_output import page_projection, thread_summary
                 view = parse_qs(urlsplit(self.path).query).get('view', ['summary'])[0]
@@ -286,10 +367,66 @@ class ReportHandler(SimpleHTTPRequestHandler):
         except (OSError, ValueError, RuntimeError):
             self.send_error(404)
             return None
+        if target.is_file() and target.suffix.lower() in ('.png', '.jpg', '.jpeg', '.webp', '.gif'):
+            from hashlib import file_digest
+            from os import fstat
+            # The same image may be republished with a different inode. Hash
+            # and serve the same open file, even across directory promotion.
+            try:
+                stream = target.open('rb')
+            except OSError:
+                self.send_error(404)
+                return None
+            try:
+                st = fstat(stream.fileno())
+                width = _PREVIEW_WIDTHS.get(urlsplit(self.path).query)
+                if (target.relative_to(root).parts[0] not in ('assets', 'previews')
+                        or target.suffix.lower() not in ('.png', '.jpg', '.jpeg')
+                        or st.st_size > 16 * 1024 * 1024):
+                    width = None
+                digest = file_digest(stream, 'sha256').hexdigest()
+                self.asset_tag = f'W/"{digest}-preview-v1-{width}"' if width else f'"{digest}"'
+                if self.headers.get('If-None-Match') == self.asset_tag:
+                    self.send_response(304)
+                    self.end_headers()
+                    stream.close()
+                    return None
+                stream.seek(0)
+                size = st.st_size
+                if width:
+                    preview = _image_preview(stream, width)
+                    if preview is None:
+                        stream.seek(0)
+                    else:
+                        stream.close()
+                        stream = preview
+                        size = stream.getbuffer().nbytes
+                self.send_response(200)
+                self.send_header('Content-Type', self.guess_type(str(target)))
+                self.send_header('Content-Length', str(size))
+                self.send_header('Last-Modified', self.date_time_string(st.st_mtime))
+                self.end_headers()
+                return stream
+            except BaseException:
+                stream.close()
+                raise
+        if target == root / 'report.html' and self._gzip() and target.is_file():
+            data = gzip.compress(target.read_bytes(), compresslevel=1)
+            self.send_response(200)
+            self.send_header('Content-Type', 'text/html; charset=utf-8')
+            self.send_header('Content-Encoding', 'gzip')
+            self.send_header('Vary', 'Accept-Encoding')
+            self.send_header('Content-Length', str(len(data)))
+            self.end_headers()
+            return io.BytesIO(data)
         return super().send_head()
 
     def end_headers(self):
-        self.send_header("Cache-Control", "no-store")
+        if getattr(self, 'asset_tag', None):
+            self.send_header('ETag', self.asset_tag)
+            self.send_header('Cache-Control', 'private, no-cache')
+        else:
+            self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         super().end_headers()
 

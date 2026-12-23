@@ -30,8 +30,21 @@
   if(!content){
     if(readonly){document.getElementById('annotation-status').textContent='历史快照未包含批注。';return;}
     if(location.protocol==='file:'){document.getElementById('annotation-status').textContent='请使用 latex-review-preview 打开本机报告，或使用独立导出的 HTML。';return;}
-    try{const response=await fetch('api/annotations/content');if(!response.ok)throw Error('正文读取失败');content=await response.json();}
+    try{content=await readContent();}
     catch(e){document.getElementById('annotation-status').textContent=e.message;return;}
+  }
+  async function readContent(){
+    const response=await fetch('api/annotations/content',{headers:{'X-LaTeX-Review-Content':'shared-text-v1'}});
+    if(!response.ok)throw Error('正文读取失败');
+    const value=await response.json();
+    if(value.raw_texts){
+      for(const unit of value.units){
+        if(!Number.isInteger(unit.raw_latex)||typeof value.raw_texts[unit.raw_latex]!=='string')throw Error('正文索引无效');
+        unit.raw_latex=value.raw_texts[unit.raw_latex];
+      }
+      delete value.raw_texts;
+    }
+    return value;
   }
   const copy=value=>structuredClone(value),stable=value=>JSON.stringify(value,(_,v)=>v&&typeof v==='object'&&!Array.isArray(v)?Object.fromEntries(Object.keys(v).sort().map(k=>[k,v[k]])):v);
   const fail=message=>{throw Error(message);};
@@ -258,7 +271,8 @@
     clone.querySelectorAll('.change-trigger').forEach(e=>{e.classList.remove('change-trigger');for(const a of ['role','tabindex','aria-controls','aria-label','title'])e.removeAttribute(a);});
     clone.querySelectorAll('.annotation-active-formula,.annotation-located-formula').forEach(e=>e.classList.remove('annotation-active-formula','annotation-located-formula'));
     clone.querySelectorAll('.math-tex[data-annotation-latex],.math-tex[data-review-math-source]').forEach(e=>{e.replaceChildren(document.createTextNode(e.dataset.annotationMathSource||e.dataset.annotationLatex||e.dataset.reviewMathSource));e.classList.remove('preview-unavailable');delete e.dataset.renderError;e.style.visibility='';});
-    clone.querySelectorAll('mjx-container,mjx-assistive-mml,style[id^=MJX]').forEach(e=>e.remove());
+    clone.querySelectorAll('mjx-container,mjx-assistive-mml,style[id^=MJX],script[data-review-math-loader]').forEach(e=>e.remove());
+    clone.querySelectorAll('.asset-card img[srcset]').forEach(img=>img.removeAttribute('srcset'));
     clone.querySelectorAll('script[src]').forEach(e=>{if(/mathjax/i.test(e.src)&&!/tex-chtml\.js/.test(e.src))e.remove();});
     clone.querySelectorAll('#live-sections option:not(:first-child),#live-results li').forEach(e=>e.remove());
     clone.querySelectorAll('[style]').forEach(e=>{for(const p of ['--change-left','--change-top','--margin-overflow'])e.style.removeProperty(p);});
@@ -290,14 +304,37 @@
   if(!published)add('导出最新 HTML',exportHTML);controls.append(input,notice);document.querySelector('#annotation-overview').append(delivery);
   const draftKey='latex-review-drafts:'+content.project_id+':'+location.pathname;
   let draftsLoaded=false,lastDraftState=null;
-  function saveDrafts(){if(!draftsLoaded)return;try{const drafts=api.getDrafts(),state=JSON.stringify(drafts);if(state===lastDraftState)return;if(!Object.keys(drafts).length)localStorage.removeItem(draftKey);else localStorage.setItem(draftKey,JSON.stringify({project_id:content.project_id,version_id:content.version_id,content:api.getContent()||content,drafts}));lastDraftState=state;}catch(e){notice.textContent='草稿存储失败：'+e.message;}}
+  const draftWarning=document.createElement('p');
+  draftWarning.setAttribute('role','alert');draftWarning.hidden=true;
+  document.querySelector('.annotation-editor').before(draftWarning);
+  function saveDrafts(){
+    if(!draftsLoaded)return true;
+    try{
+      const drafts=api.getDrafts(),state=JSON.stringify(drafts);
+      if(state!==lastDraftState){
+        if(!Object.keys(drafts).length)localStorage.removeItem(draftKey);
+        else localStorage.setItem(draftKey,JSON.stringify({project_id:content.project_id,version_id:content.version_id,drafts}));
+        lastDraftState=state;
+      }
+      draftWarning.hidden=true;
+      return true;
+    }catch(e){
+      draftWarning.textContent='草稿未能写入浏览器。已暂停自动刷新，请先保存批注或复制文字。';
+      draftWarning.hidden=false;
+      return false;
+    }
+  }
+  window.addEventListener('beforeunload',event=>{
+    if(!draftWarning.hidden&&!saveDrafts()){event.preventDefault();event.returnValue=true;}
+  });
   document.addEventListener('annotation-draft',saveDrafts);window.addEventListener('pagehide',saveDrafts);
   async function restoreDrafts() {
     let saved;try{saved=JSON.parse(localStorage.getItem(draftKey));}catch(_){}if(!saved||saved.project_id!==content.project_id){draftsLoaded=true;return;}
     const drafts=saved.drafts||{};
     for(const d of Object.values(drafts)) {
       if(d.operation==='create') {
-        try {const a=d.anchor||anchor(d.content||saved.content,d.selection),match=saved.version_id===content.version_id?{anchor:anchor(content,d.selection)}:locate(content,a);d.anchor=a;d.original_content=saved.content;if(match.anchor)d.selection=selection(match.anchor);else{d.selection=null;d.warning='原选区已变化。输入已保留，请重新选择正文。';}}catch(e){d.selection=null;d.warning='原选区不可恢复。请重新选择正文。';}
+        try {const a=d.anchor||anchor(d.content||saved.content,d.selection),match=saved.version_id===content.version_id?{anchor:anchor(content,d.selection)}:locate(content,a);if(match.anchor){d.selection=selection(match.anchor);d.anchor=match.anchor;delete d.warning;}else{d.anchor=a;d.selection=null;d.warning='原选区已变化。输入已保留，请重新选择正文。';}}catch(e){d.selection=null;d.warning='原选区不可恢复。请重新选择正文。';}
+        delete d.content;delete d.original_content;
       } else {
         const current=api.getSnapshot().threads.find(t=>t.id===d.thread?.id),m=current?.messages.find(m=>m.id===d.message?.id);
         if(!current||d.operation==='edit'&&(!m||m.deleted_at||stable(m)!==stable(d.message)))d.warning='操作对象已删除或被其他审阅者编辑。输入已保留。';
@@ -323,10 +360,22 @@
     await api.setAdapter(adapter);
     if(!api.isReady())return;
     // Only the current live page commits migrations. Opening historical reports is read-only.
-    if(!local&&document.body.classList.contains('live-view')&&api.getContent())await api.update({operation:'reconcile'});
+    if(!local&&document.body.classList.contains('live-view')&&api.getContent()&&
+       api.getSnapshot().threads.some(t=>t.association?.persisted===false))await api.update({operation:'reconcile'});
     await restoreDrafts();window.reviewAnnotationDeliveryReady=true;notice.textContent=embeddedConflict||(local?'批注保存在当前浏览器。请导出 HTML 或 JSON 以携带更新。':'批注保存到项目共享磁盘。');
   }
-  window.reviewAnnotationDelivery=Object.freeze({backup,exportHTML,importBundle:async b=>{validateBundle(b);return api.update({operation:'import',bundle:b});},locate,anchor,saveDrafts});
+  async function refreshText(change,apply){
+    if(local || !draftsLoaded || !api.canRefreshText() || content.version_id!==change.previous)return false;
+    const [next,s]=await Promise.all([readContent(),adapter.readStatus()]);
+    if(!api.canRefreshText() || next.project_id!==content.project_id || s.project_id!==next.project_id ||
+       s.version_id!==change.version || next.version_id!==s.version_id || s.threads.length || !apply())return false;
+    content=next;
+    initialSnapshot=s;
+    document.querySelector('meta[name="latex-review-annotation-version"]').content=next.version_id;
+    await api.refresh();
+    return api.isReady();
+  }
+  window.reviewAnnotationDelivery=Object.freeze({refreshText,backup,exportHTML,importBundle:async b=>{validateBundle(b);return api.update({operation:'import',bundle:b});},locate,anchor,saveDrafts});
   const channel=typeof BroadcastChannel!=='undefined'?new BroadcastChannel('latex-review-annotations:'+content.project_id):null;
   if(channel){channel.onmessage=()=>{if(local)api.refresh();};const update=adapter.update;adapter.update=async (e,progress)=>{const result=await update(e,progress);channel.postMessage('updated');return result;};}
   start().catch(e=>notice.textContent=e.message+' 输入已保留。');

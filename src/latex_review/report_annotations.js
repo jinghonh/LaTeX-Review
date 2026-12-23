@@ -44,7 +44,23 @@
     }
     return {text:entries.map(x=>x.c).join(''),entries,offset,range(start,end) { const r=document.createRange(); r.setStart(...entries[start].a); r.setEnd(...entries[end-1].b); return r; }};
   }
-  let roots=new Map();
+  let roots=new Map(), unitsByRoot=new WeakMap();
+  function indexUnits(units){
+    roots=new Map();unitsByRoot=new WeakMap();
+    for(const unit of units){
+      const root=document.querySelector(unit.selector);
+      roots.set(unit.id,root);
+      if(!root)continue;
+      if(!unitsByRoot.has(root))unitsByRoot.set(root,[]);
+      unitsByRoot.get(root).push(unit);
+    }
+  }
+  function atNode(node,kind){
+    const matches=[];
+    for(let el=node;el;el=el.parentElement)
+      for(const u of unitsByRoot.get(el)||[])if(u.kind===kind)matches.push(u);
+    return matches.sort((a,b)=>a.order-b.order);
+  }
   const rootFor=u=>roots.get(u.unit_id||u.id)||document.querySelector(u.selector);
   let content=null,snapshot={threads:[],revision:0},ready=false,active=null,pending=null,busy=false,adapter=null,readGeneration=0;
   const drafts={};
@@ -116,7 +132,7 @@
     remember(); const key=operation+':'+(message?.id||thread?.id||JSON.stringify(selection));
     editing={operation,thread,selection,message,key}; const d=drafts[key];
     if(d) editing={...d,operation,thread,selection,message,key};
-    if(operation==='create'&&content&&selection) {editing.content=structuredClone(content);try{editing.anchor=window.reviewAnnotationDelivery?.anchor(content,selection);}catch(_){}}
+    if(operation==='create'&&content&&selection) {try{editing.anchor=window.reviewAnnotationDelivery?.anchor(content,selection);}catch(_){}}
     suggestionFields.hidden=operation==='edit'; original.value=d?.original??''; replacement.value=d?.replacement??'';
     body.value=d?.body??(operation==='reply'?'':message?.body??''); type.value=d?.category??(operation==='edit'?message?.category:null)??'question';
     editor.querySelector('h3').textContent=operation==='reply'&&message?`回复 ${message.author.name}`:'批注内容';
@@ -133,18 +149,18 @@
     try {
       const [c,s]=await adapter.read();
       if(generation!==readGeneration) return;
-      check(c,s); document.querySelectorAll('.annotation-card,.annotation-mark').forEach(e=>e.remove()); content=c; roots=new Map(c.units.map(u=>[u.id,document.querySelector(u.selector)])); snapshot=s; render(); status.textContent=`${s.threads.length} 条批注`;
+      check(c,s); document.querySelectorAll('.annotation-card,.annotation-mark').forEach(e=>e.remove()); content=c; indexUnits(c.units); snapshot=s; render(); status.textContent=`${s.threads.length} 条批注`;
       await document.fonts?.ready;
       await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
       if(generation===readGeneration)ready=true;
     } catch(e) {if(generation!==readGeneration) return; status.textContent=window.location.protocol==='file:'?'批注需要本机预览接口。请使用 latex-review-preview 打开报告。':e.message;}
   }
   let polling=false;
-  async function pollUpdates() {
+  async function pollUpdates(revision) {
     if(readonly||polling||busy||!ready||!content||document.hidden)return;
     polling=true;const generation=readGeneration;
     try {
-      let s=await adapter.readRevision();
+      let s=revision||await adapter.readRevision();
       if(generation!==readGeneration||busy)return;
       check(content,s);
       if(s.revision===snapshot.revision)return;
@@ -158,18 +174,59 @@
       // A transient read failure must not interrupt editing or disable saving.
     } finally {polling=false;}
   }
-  if(!readonly)setInterval(pollUpdates,2000);
-  document.addEventListener('visibilitychange',()=>{if(!document.hidden)pollUpdates();});
   const phases={queued:'排队',read:'读取批注',lock:'等待存储锁',validate:'检查版本',locate:'定位批注',preflight:'预检',apply:'应用',reuse:'复用预检',write:'写入',rebuild:'更新报告',complete:'完成'};
   function showProgress(job) {status.textContent=`${phases[job.phase]||job.phase} · ${job.total?`${job.completed}/${job.total}`:'处理中'}`;}
-  let jobsPolling=false,externalJob=false;
-  async function pollJobs() {
-    if(readonly||busy||jobsPolling||document.hidden||!ready)return;
-    jobsPolling=true;
-    try {const data=await adapter.readJobs();if(busy)return;if(data.jobs.length){externalJob=true;showProgress(data.jobs.at(-1));}else if(externalJob){externalJob=false;status.textContent='批注任务已结束。';pollUpdates();}}
-    catch(e) {} finally {jobsPolling=false;}
+  let externalJob=false;
+  function showJobs(jobs) {
+    if(busy||!ready)return;
+    if(jobs.length){externalJob=true;showProgress(jobs.at(-1));}
+    else if(externalJob){externalJob=false;status.textContent='批注任务已结束。';}
   }
-  if(!readonly)setInterval(pollJobs,1000);
+
+  // One request per visible local reader. Keep the old endpoints for
+  // previously generated reports and servers without the combined route.
+  const localReader=!readonly && window.location.protocol==='http:' &&
+    ['localhost','127.0.0.1'].includes(window.location.hostname) &&
+    !document.querySelector('meta[name="latex-review-annotation-storage"][content="browser"],meta[name="latex-review-publication"][content="static"]');
+  if(localReader){
+    let timer,checking=false,legacy=false;
+    async function checkReader(){
+      if(document.hidden||checking)return;
+      clearTimeout(timer);
+      checking=true;
+      try{
+        if(!legacy){
+          const headers=window.reviewLiveRevision?{'X-LaTeX-Review-Revision':String(window.reviewLiveRevision)}:{};
+          const response=await fetch('api/reading-status',{cache:'no-store',headers});
+          if(response.status===404)legacy=true;
+          else {
+            if(!response.ok)throw Error('status');
+            const state=await response.json();
+            showJobs(state.jobs);
+            if(state.generation && parent!==window)
+              parent.postMessage({readingGeneration:state.generation}, window.location.origin);
+            if(state.live)document.dispatchEvent(new CustomEvent('review-live-status',{detail:state.live}));
+            if(state.annotations)await pollUpdates(state.annotations);
+          }
+        }
+        if(legacy){
+          document.dispatchEvent(new Event('review-legacy-status'));
+          if(adapter&&ready&&!busy){showJobs((await adapter.readJobs()).jobs);await pollUpdates();}
+        }
+      }catch(_){
+        document.dispatchEvent(new Event('review-legacy-status'));
+      }finally{
+        checking=false;
+        if(!document.hidden)timer=setTimeout(checkReader,externalJob?650:1500);
+      }
+    }
+    document.addEventListener('visibilitychange',()=>{if(!document.hidden)checkReader();});
+    window.addEventListener('pageshow', checkReader);
+    timer=setTimeout(checkReader, 300);
+  }else if(!readonly){
+    document.addEventListener('visibilitychange',()=>{if(!document.hidden)pollUpdates();});
+    setInterval(()=>pollUpdates(),2000);
+  }
   function acceptSnapshot(s) {
     if(!s.incremental){snapshot=s;return null;}
     if(s.start_revision!==snapshot.revision)throw Error('批注修订号已变化，请重新读取');
@@ -202,7 +259,7 @@
       if(!Array.isArray(s.threads)){await refresh();status.textContent='已核对原提交收据。';return Boolean(s.committed);}
       const changed=acceptSnapshot(s);
       if(request.operation==='create'){scope=null;if(editing)active=s.result?.thread_id||s.threads.at(-1)?.id;}
-      render(changed); if(s.result?.source_changed&&s.result?.rebuild?.status==='updated')setTimeout(()=>window.location.reload(),800); status.textContent=s.result?.source_changed?'源码已修改。'+(s.result?.rebuild?.message||'报告更新状态请检查服务反馈。'):'批注已保存。';
+      render(changed); if(s.result?.source_changed&&s.result?.rebuild?.status==='updated')setTimeout(()=>{if(window.reviewAnnotationDelivery?.saveDrafts()!==false)window.location.reload();},800); status.textContent=s.result?.source_changed?'源码已修改。'+(s.result?.rebuild?.message||'报告更新状态请检查服务反馈。'):'批注已保存。';
       if(request.operation==='batch'){const failed=s.results.filter(r=>!r.ok);status.textContent=failed.length?`批量提交：${s.results.length-failed.length} 条成功，${failed.length} 条失败。`:'批注已保存。';return s.committed;}
       return true;
     } catch(e) { await refresh(); recheck.hidden=false;status.textContent=e.message+' 输入已保留。请检查后重新保存。'; return false; }
@@ -267,6 +324,7 @@
         if(rendering) return;
         rendering=true;
         try {
+          if(!window.MathJax?.tex2chtmlPromise)await window.reviewMath?.ensureEngine?.();
           await window.MathJax?.startup?.promise;
           if(window.MathJax?.tex2chtmlPromise) {
             const rendered=await window.MathJax.tex2chtmlPromise(latex,{display});
@@ -442,9 +500,9 @@
     const r=s.getRangeAt(0);
     if([r.startContainer,r.endContainer].some(n=>(n.nodeType===1?n:n.parentElement)?.closest('.annotation-card,.annotation-mark'))) throw Error('请选择正文。');
     const contains=(root,n)=>root===n||root.contains(n);
-    const fs=content.units.filter(u=>u.kind==='formula');
+    const fs=atNode(r.startContainer,'formula');
     for(const u of fs) {const root=rootFor(u);if(root&&contains(root,r.startContainer)&&contains(root,r.endContainer)) return {unit_id:u.id,side:'new'};}
-    for(const u of content.units.filter(u=>u.kind==='text')) {
+    for(const u of atNode(r.startContainer,'text')) {
       const root=rootFor(u);if(!root||!contains(root,r.startContainer)||!contains(root,r.endContainer)) continue;
       const map=coordinates(root); if(map.text!==u.text) throw Error('正文坐标不一致。禁止新建批注。');
       const start=map.offset(r.startContainer,r.startOffset),end=map.offset(r.endContainer,r.endOffset,true);
@@ -458,19 +516,21 @@
     if(panel.contains(e.target)||editor.contains(e.target)||toolbar.contains(e.target)) return;
     toolbar.hidden=true;if(!ready) return;
     try { pending=selection(); if(pending&&relocation) {const t=relocation;relocation=null;update({operation:'associate',thread_id:t.id,selection:pending});return;}
-      if(pending&&editing?.operation==='create'&&!editing.selection){editing.selection=pending;editing.content=structuredClone(content);editing.anchor=window.reviewAnnotationDelivery?.anchor(content,pending);editing.warning=null;remember();status.textContent='草稿已关联到当前选区。';return;}
+      if(pending&&editing?.operation==='create'&&!editing.selection){editing.selection=pending;editing.anchor=window.reviewAnnotationDelivery?.anchor(content,pending);editing.warning=null;remember();status.textContent='草稿已关联到当前选区。';return;}
       if(pending) {toolbar.hidden=false;const rect=getSelection().getRangeAt(0).getBoundingClientRect();toolbar.style.top=Math.max(4,rect.bottom+6)+'px';toolbar.style.left=Math.min(innerWidth-130,Math.max(4,rect.left))+'px';} } catch(e) {status.textContent=e.message;}
   });
   document.addEventListener('click',e=>{
     if(!ready||e.target.closest('.annotation-overview,.annotation-mark')) return;
     const point=document.caretRangeFromPoint?.(e.clientX,e.clientY);
     if(point&&getSelection().isCollapsed&&!(document.body.classList.contains('live-view')&&document.body.classList.contains('bilingual-view')&&e.target.closest('.review-sentence,.translated-sentence'))) {
-      for(const u of content.units.filter(u=>u.kind==='text')) {const root=rootFor(u);if(root?.contains(point.startContainer)){const map=coordinates(root),offset=map.offset(point.startContainer,point.startOffset);const t=snapshot.threads.find(t=>{const a=t.association.anchor;return a?.unit_id===u.id&&a.start<=offset&&a.end>offset;});if(t) overlap({...t.association.anchor,start:offset,end:offset+1});break;}}
+      for(const u of atNode(point.startContainer,'text')) {const root=rootFor(u);if(root?.contains(point.startContainer)){const map=coordinates(root),offset=map.offset(point.startContainer,point.startOffset);const t=snapshot.threads.find(t=>{const a=t.association.anchor;return a?.unit_id===u.id&&a.start<=offset&&a.end>offset;});if(t) overlap({...t.association.anchor,start:offset,end:offset+1});break;}}
     }
-    const formula=e.target.closest('[data-annotation-latex]'); if(formula&&!readonly) {const u=content.units.find(u=>u.kind==='formula'&&rootFor(u)===formula);if(u){pending={unit_id:u.id,side:'new'};if(relocation){const t=relocation;relocation=null;update({operation:'associate',thread_id:t.id,selection:pending});return;}if(editing?.operation==='create'&&!editing.selection){editing.selection=pending;editing.content=structuredClone(content);editing.anchor=window.reviewAnnotationDelivery?.anchor(content,pending);editing.warning=null;remember();return;}toolbar.hidden=false;const r=formula.getBoundingClientRect();toolbar.style.top=r.bottom+'px';toolbar.style.left=Math.min(innerWidth-130,r.left)+'px';}}
+    const formula=e.target.closest('[data-annotation-latex]'); if(formula&&!readonly) {const u=atNode(formula,'formula').find(u=>rootFor(u)===formula);if(u){pending={unit_id:u.id,side:'new'};if(relocation){const t=relocation;relocation=null;update({operation:'associate',thread_id:t.id,selection:pending});return;}if(editing?.operation==='create'&&!editing.selection){editing.selection=pending;editing.anchor=window.reviewAnnotationDelivery?.anchor(content,pending);editing.warning=null;remember();return;}toolbar.hidden=false;const r=formula.getBoundingClientRect();toolbar.style.top=r.bottom+'px';toolbar.style.left=Math.min(innerWidth-130,r.left)+'px';}}
   });
   [sort,identity,category,resolved,location,search].forEach(e=>e.addEventListener('input',()=>{scope=null;render();}));
   window.reviewAnnotations=Object.freeze({coordinates,selection,refresh,synchronize,update,openComposer,focus,
     getDrafts(){remember(false);return structuredClone(drafts);},restoreDrafts(value){if(readonly)return;Object.assign(drafts,value);const tray=el('div',null,'annotation-drafts');tray.append(el('p','保留的编辑草稿'));Object.entries(value).forEach(([key,d])=>tray.append(button(d.body.slice(0,60)||'空草稿',()=>window.reviewAnnotations.resumeDraft(key))));panel.append(tray);},resumeDraft(key){const d=drafts[key];if(d){openComposer(d.operation,d.thread,d.selection,d.message);editing={...d,key};body.value=d.body;name.value=d.name;author.value=d.author;type.value=d.category;original.value=d.original||'';replacement.value=d.replacement||'';if(d.warning)status.textContent=d.warning;}},
+    canRefreshText(){return ready&&!busy&&!externalJob&&!editing&&!relocation&&toolbar.hidden&&
+      !snapshot.threads.length&&!Object.keys(drafts).length&&getSelection().isCollapsed;},
     setAdapter(value){adapter=value;return refresh();},isReady(){return ready;},isBusy(){return busy||externalJob;},getContent(){return content;},getSnapshot(){return snapshot;}});
 })();

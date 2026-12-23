@@ -35,7 +35,7 @@ from .local_reports import copy_report, report_fingerprint, report_identity
 from .report_rebuild import rebuild_lock
 from .local_security import history_image_request, local_request
 from .local_state import file_lock, lock_busy, read_json, write_json
-from .local_history import History, upgrade_snapshot_reader
+from .local_history import History, RETENTION_DAYS, upgrade_snapshot_reader
 from .local_history_events import capture_report, history_failure, marker_path
 
 REQUEST_TYPES = {name: str for name in (
@@ -68,6 +68,17 @@ class OwnedProcess:
             except subprocess.TimeoutExpired:
                 self.process.kill()
                 self.process.wait()
+        # Failed jobs retain their records for diagnosis.
+        if self.process.returncode:
+            return
+        # Only the matching Popen owner may reclaim these two generated files.
+        ready = Path(self.recipe['ready'])
+        for path in (ready, ready.with_name(self.recipe['nonce'] + '.recipe.json')):
+            try:
+                if not path.is_symlink() and read_json(path, {}).get('nonce') == self.recipe['nonce']:
+                    path.unlink(missing_ok=True)
+            except (OSError, ValueError, AttributeError):
+                pass  # Retain malformed records for diagnosis.
 
 
 class Slot:
@@ -95,7 +106,7 @@ class Slot:
     def url(self):
         return f'http://127.0.0.1:{self.manager.port}/papers/{self.paper_id}/{self.kind}'
 
-    def snapshot(self):
+    def snapshot(self, *, routing=False):
         with self.condition:
             if self.worker and self.worker.process.poll() is not None:
                 self.worker.stop()
@@ -109,13 +120,16 @@ class Slot:
                      'log': str(self.manager.state / 'logs' / f'{self.paper_id}.{self.kind}.log')}
             if self.current:
                 value['operation_id'] = self.current['operation_id']
-            history_error = self.manager.history_errors.get(self.paper_id) or read_json(
-                self.manager.state / 'history-errors' / (self.paper_id + '.json'), {})
-            if self.kind == 'diff' and history_error:
-                value['history_error'] = history_error['message']
             if self.worker:
                 value.update(pid=self.worker.process.pid, port=self.worker.recipe.get('bound_port'),
                              generation=self.worker.recipe['nonce'], directory=self.worker.recipe.get('directory', self.worker.recipe.get('output')))
+            if routing:
+                return value
+            if self.kind == 'diff':
+                error = self.manager.history_errors.get(self.paper_id) or read_json(
+                    self.manager.state / 'history-errors' / (self.paper_id + '.json'), {})
+                if error:
+                    value['history_error'] = error['message']
             if self.saved:
                 value['request'] = deepcopy(self.saved)
                 if self.kind == 'diff':
@@ -179,6 +193,7 @@ class Slot:
                                     stderr=subprocess.DEVNULL, env=child_environment(), cwd=recipe['root'], start_new_session=True)
         except BaseException:
             os.close(writer)
+            path.unlink(missing_ok=True)
             raise
         finally:
             os.close(reader)
@@ -406,8 +421,8 @@ class Manager:
         self.history_write_error = ''
         self.closed = Event()
         self.operations = {}
+        self.completed_operations = {}
         self.receipts = {}
-        self.receipt_locks = {}
         self.papers = {}
         self.slots = {}
         self.history_errors = {}
@@ -491,9 +506,19 @@ class Manager:
         if retry_of:
             operation['retry_of'] = retry_of
         with self.lock:
-            self.operations[operation['operation_id']] = operation
+            self._track_operation(operation)
         self.record_operation(operation)
         return operation
+
+    def _track_operation(self, operation):
+        # Evict only after a successful terminal history write. Never scan the
+        # database while holding the manager lock.
+        with self.operation_lock:
+            while len(self.completed_operations) >= 256:
+                key = next(iter(self.completed_operations))
+                del self.completed_operations[key]
+                self.operations.pop(key, None)
+        self.operations[operation['operation_id']] = operation
 
     def record_operation(self, operation):
         # Serialize snapshot+write, including retry metadata written by HTTP
@@ -501,6 +526,7 @@ class Manager:
         with self.operation_lock:
             if operation['state'] in ('ready', 'failed', 'cancelled'):
                 operation.setdefault('finished_at', timestamp())
+            self.completed_operations.pop(operation['operation_id'], None)
             self.history_pending[operation['operation_id']] = operation
             self.flush_operations()
 
@@ -521,6 +547,8 @@ class Manager:
                     self.logger.warning('operation_history_failed message=%s', exc)
                     return
                 self.history_pending.pop(identifier, None)
+                if operation.get('finished_at'):
+                    self.completed_operations[identifier] = None
             self.history_write_error = ''
 
     def operation_history(self):
@@ -604,9 +632,9 @@ class Manager:
             raise LocalError('request_id无效')
         value = {**value, 'request_id': request_id}
         with self.lock:
-            receipt_lock = self.receipt_locks.setdefault((paper_id, kind, request_id), RLock())
+            # The paper lock already serializes all retries for this request.
             paper_lock = self.paper_locks.setdefault(paper_id, RLock())
-        with receipt_lock, paper_lock:
+        with paper_lock:
             try:
                 result = self._ensure_request(paper_id, kind, value, retry_of=retry_of)
             except (OSError, ValueError, TypeError, KeyError) as exc:
@@ -630,7 +658,8 @@ class Manager:
                                  'created_at': timestamp(), 'message': str(exc), 'request': request}
                     if retry_of:
                         operation['retry_of'] = retry_of
-                    self.operations[operation['operation_id']] = operation
+                    with self.lock:
+                        self._track_operation(operation)
                     self.record_operation(operation)
                 raise
             return result
@@ -662,10 +691,13 @@ class Manager:
             with self.lock:
                 receipt_key = (paper_id, kind, request_id)
                 if receipt_key in self.receipts:
-                    original, operation = self.receipts[receipt_key]
+                    original, identifier, _ = self.receipts[receipt_key]
                     if original != fingerprint:
                         raise LocalError('相同request_id的内容不同', 409)
-                    return self.public_operation(operation)
+                    previous = self.operations.get(identifier) or self.history.get_operation(identifier)
+                    if previous is None:
+                        raise LocalError('操作记录已过期', 409)
+                    return self.public_operation(previous)
                 if self.papers.get(paper_id, {}).get('archived'):
                     raise LocalError('请先恢复已归档论文，再启动服务', 409)
                 self.papers[paper_id] = {**self.papers.get(paper_id, {}),
@@ -689,7 +721,10 @@ class Manager:
             operation = slot.submit(request, fingerprint, prepare_candidate if kind == 'diff' else None,
                                     request_id, retry_of=retry_of)
             with self.lock:
-                self.receipts[receipt_key] = (fingerprint, operation)
+                self.receipts[receipt_key] = (fingerprint, operation['operation_id'], time.monotonic())
+                cutoff = time.monotonic() - RETENTION_DAYS * 86400
+                while self.receipts and next(iter(self.receipts.values()))[2] < cutoff:
+                    del self.receipts[next(iter(self.receipts))]
             return self.public_operation(operation)
 
     @staticmethod
@@ -701,8 +736,12 @@ class Manager:
         with self.lock:
             values = deepcopy(list(self.papers.values()))
             slots = list(self.slots.items())
+        index = {paper['paper_id']: paper for paper in values}
         for paper in values:
-            paper['slots'] = {kind: slot.snapshot() for (paper_id, kind), slot in slots if paper_id == paper['paper_id']}
+            paper['slots'] = {}
+        for (paper_id, kind), slot in slots:
+            if paper_id in index:
+                index[paper_id]['slots'][kind] = slot.snapshot()
         return {'papers': values}
 
     def metadata(self, paper_id, value):
@@ -750,8 +789,7 @@ class Manager:
                 raise LocalError('该操作没有可重试的参数；可恢复上次可用服务', 409)
             request.pop('source_fingerprint', None)
             request['request_id'] = uuid.uuid4().hex
-            value = self.ensure(paper_id, kind, request, retry_of=operation_id)
-            operation = self.operations[value['operation_id']]
+            return self.ensure(paper_id, kind, request, retry_of=operation_id)
         return self.public_operation(operation)
 
     def capture_snapshot(self, paper_id, reason='重试保存', *, request=None, cancel=None):
@@ -843,6 +881,9 @@ class Manager:
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, format, *args):
+        if (self.command == 'GET' and len(args) > 1 and str(args[1]) == '200'
+                and urlsplit(self.path).path.endswith(('/api/reading-status', '/api/v1/papers'))):
+            return
         self.server.manager.logger.info('http %s', format % args)
 
     def local(self, *, write=False):
@@ -853,7 +894,19 @@ class Handler(BaseHTTPRequestHandler):
 
     def send(self, value, status=200, content_type='application/json; charset=utf-8', *, frame_origin=None):
         data = json.dumps(value, ensure_ascii=False).encode() if content_type.startswith('application/json') else value.encode()
+        etag = None
+        if (self.command == 'GET' and status == 200 and
+                self.path in ('/api/v1/history/operations', '/api/v1/history/reports', '/api/v1/papers')):
+            from hashlib import sha256
+            etag = '"' + sha256(data).hexdigest() + '"'
+            if self.headers.get('If-None-Match') == etag:
+                self.send_response(304)
+                self.send_header('ETag', etag)
+                self.end_headers()
+                return
         self.send_response(status)
+        if etag:
+            self.send_header('ETag', etag)
         self.send_header('Content-Type', content_type)
         self.send_header('Content-Length', str(len(data)))
         self.send_header('Cache-Control', 'no-store')
@@ -956,7 +1009,7 @@ class Handler(BaseHTTPRequestHandler):
         if not valid_id(parts[2]) or parts[3] not in ('live', 'diff'):
             raise LocalError('论文链接无效', 404)
         slot = self.server.manager.slots.get((parts[2], parts[3]))
-        snapshot = slot.snapshot() if slot else {}
+        snapshot = slot.snapshot(routing=True) if slot else {}
         if snapshot.get('state') not in ('ready', 'updating') or not snapshot.get('port'):
             raise LocalError('论文服务不可用', 503)
         length = int(self.headers.get('Content-Length', '0'))
@@ -968,7 +1021,10 @@ class Handler(BaseHTTPRequestHandler):
         # Never use a client-supplied host or forwarded header as a proxy target.
         headers = {key: self.headers[key] for key in (
             'Content-Type', 'Content-Encoding', HEADER_TOKEN, 'X-LaTeX-Review-Delta-Encoding',
-            'Range', 'If-Modified-Since') if key in self.headers}
+            'Range', 'If-Modified-Since', 'If-None-Match', 'X-LaTeX-Review-Content',
+            'X-LaTeX-Review-Revision') if key in self.headers}
+        if target != '/api/report' and 'Accept-Encoding' in self.headers:
+            headers['Accept-Encoding'] = self.headers['Accept-Encoding']
         if self.headers.get('Origin'):
             headers['Origin'] = f"http://127.0.0.1:{snapshot['port']}"
         connection = HTTPConnection('127.0.0.1', snapshot['port'], timeout=60)
@@ -986,9 +1042,9 @@ class Handler(BaseHTTPRequestHandler):
                     value = str(len(metadata))
                 if key.lower() in ('content-type', 'content-length', 'content-encoding',
                                    'content-disposition', 'last-modified', 'server-timing',
-                                   'content-range', 'accept-ranges'):
+                                   'content-range', 'accept-ranges', 'vary', 'etag'):
                     self.send_header(key, value)
-            self.send_header('Cache-Control', 'no-store')
+            self.send_header('Cache-Control', 'private, no-cache' if response.getheader('ETag') else 'no-store')
             self.send_header('X-Content-Type-Options', 'nosniff')
             self.end_headers()
             if metadata is not None:
@@ -1068,8 +1124,10 @@ class EntryServer(ThreadingHTTPServer):
 
 def run(port):
     state = state_directory()
-    logger = logging.getLogger('latex_review.local')
-    logger.setLevel(logging.INFO)
+    # plasTeX installs a stderr handler on named loggers. The daemon owns
+    # its rotating file and must not emit a second copy through stderr.
+    logger = logging.Logger('latex_review.local', logging.INFO)
+    logger.propagate = False
     handler = RotatingFileHandler(state / 'entry.log', maxBytes=5 * 1024**2, backupCount=5)
     handler.setFormatter(logging.Formatter('%(asctime)s %(levelname)s %(message)s'))
     logger.addHandler(handler)

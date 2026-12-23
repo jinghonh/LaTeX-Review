@@ -21,6 +21,7 @@
   // Copy only the reading content. Keep rendered math and images, but never
   // register a second search, annotation, navigation or translation target.
   function copyContent(source) {
+    window.reviewMath?.prioritize?.(source);
     const copy = source.cloneNode(true);
     copy.querySelectorAll('.change-anchor,.inline-change,.translation-block,.translation-item-controls,' +
       '.live-translation-cell,.deletion-marker,.annotation-card,button,input,select,textarea').forEach(el => el.remove());
@@ -173,26 +174,34 @@
     link.setAttribute('role', 'button');
     link.setAttribute('aria-controls', popup.id);
     link.setAttribute('aria-expanded', 'false');
-    link.addEventListener('pointerenter', event => {
-      if (pinned || event.pointerType === 'touch') return;
-      clearTimeout(closeTimer);
-      if (link !== active) openTimer = setTimeout(() => show(link), 200);
-    });
-    link.addEventListener('pointerleave', leave);
-    link.addEventListener('focus', () => {
-      if (!pinned && link.matches(':focus-visible')) show(link);
-    });
-    link.addEventListener('blur', leave);
-    link.addEventListener('keydown', event => {
-      if (event.key === 'Enter' || event.key === ' ') {
-        event.preventDefault();
-        show(link, true);
-      } else if (event.key === 'Tab' && !event.shiftKey && active === link && !jump.hidden) {
-        event.preventDefault();
-        jump.focus({preventScroll:true});
-      }
+  }
+  function onLink(type, handle) {
+    document.addEventListener(type, event => {
+      const link = event.target.closest?.(selector);
+      if (!links.has(link) || (event.relatedTarget instanceof Node && link.contains(event.relatedTarget))) return;
+      handle(link, event);
     });
   }
+  onLink('pointerover', (link, event) => {
+    if (pinned || event.pointerType === 'touch') return;
+    clearTimeout(closeTimer);
+    clearTimeout(openTimer);
+    if (link !== active) openTimer = setTimeout(() => show(link), 200);
+  });
+  onLink('pointerout', leave);
+  onLink('focusin', link => {
+    if (!pinned && link.matches(':focus-visible')) show(link);
+  });
+  onLink('focusout', leave);
+  onLink('keydown', (link, event) => {
+    if (event.key === 'Enter' || event.key === ' ') {
+      event.preventDefault();
+      show(link, true);
+    } else if (event.key === 'Tab' && !event.shiftKey && active === link && !jump.hidden) {
+      event.preventDefault();
+      jump.focus({preventScroll:true});
+    }
+  });
   const selector = ':is([data-ref-key],[data-cite-key])';
   document.querySelectorAll('.preview-side ' + selector).forEach(bind);
   document.addEventListener('review-translations-updated', () => {

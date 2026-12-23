@@ -448,7 +448,8 @@ def test_unchanged_polling_reads_revision_without_full_threads(annotated_page):
     urls = []
     p.on('request', lambda request: urls.append(request.url))
     p.wait_for_timeout(2300)
-    assert any('status?view=revision' in url for url in urls)
+    assert any(url.endswith('/api/reading-status') for url in urls)
+    assert not any(url.endswith('/api/annotations/jobs') for url in urls)
     assert not any('status?view=page' in url or url.endswith('/api/annotations/content') for url in urls)
 
 

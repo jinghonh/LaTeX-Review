@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import asdict, replace
-from hashlib import sha256
+from hashlib import file_digest, sha256
 import hmac
 from importlib.metadata import version
 import json
@@ -144,7 +144,8 @@ def dependency_fingerprints(expanded: ExpandedProject) -> dict[str, str]:
         if not path.is_relative_to(root):
             raise SourceError("dependency_outside_root", expanded.source.side, f"依赖越出项目目录：{name}", name)
         try:
-            result[name] = _digest(path.read_bytes())
+            with path.open('rb') as stream:
+                result[name] = file_digest(stream, 'sha256').hexdigest()
         except OSError as exc:
             raise SourceError("source_changed", expanded.source.side, f"快照依赖在处理期间不可读：{name}", name) from exc
         if name in expanded.source_map.files and result[name] != _digest(expanded.source_map.files[name].encode("utf-8")):

@@ -100,6 +100,7 @@ def enrich_content(project, units: list[dict], project_root: Path | None = None)
     # Strings belong to this captured parse, not mutable disk. Reuse hashes only
     # during this invocation, never across source versions or publications.
     file_hashes = {}
+    tables = {}
     nodes = project.by_id()
     counts = Counter(unit['node_id'] for unit in units if unit['kind'] == 'text')
     for unit in units:
@@ -117,7 +118,9 @@ def enrich_content(project, units: list[dict], project_root: Path | None = None)
         if subunit and subunit.get('type') == 'caption':
             interval, reason = _caption_range(raw, project.macros)
         elif subunit and subunit.get('type') in ('cell', 'header'):
-            grid, reason = parse_table(raw)
+            if raw not in tables:
+                tables[raw] = parse_table(raw)
+            grid, reason = tables[raw]
             if grid is not None and subunit.get('table_index', 1) == 1:
                 row, column = subunit.get('row', 0), subunit.get('column', 0)
                 if (isinstance(row, int) and isinstance(column, int)

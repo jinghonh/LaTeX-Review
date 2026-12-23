@@ -21,6 +21,13 @@ _CACHE_BYTES = 0
 _CACHE_LOCK = Lock()
 
 
+def release_cache():
+    global _CACHE_BYTES
+    with _CACHE_LOCK:
+        _CACHE.clear()
+        _CACHE_BYTES = 0
+
+
 class _ProofParser(_PreviewParser):
     """Use exactly the existing parser, additionally detecting context repair."""
     def __init__(self):

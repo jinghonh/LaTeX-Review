@@ -142,3 +142,102 @@ D_{e_k}\varphi_m(\omega)\approx\\
             assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
     finally:
         page.close()
+
+
+def test_long_live_paper_prioritizes_visible_formulas_and_print_drains_rest(chrome):
+    page = chrome.new_page()
+    page.set_content(document(280).replace('<body>', '<body class="live-view"><style>.math-tex{display:block;height:80px}</style>'))
+    page.evaluate("""()=>{window.MathJax={startup:{promise:Promise.resolve()},tex2chtmlPromise:async text=>{
+        const math=document.createElement('mjx-container');math.textContent=text;return math;
+    }};mathDependencyReady()}""")
+    page.wait_for_function("document.querySelector('.math-tex mjx-container')")
+    page.wait_for_timeout(400)
+    assert page.locator('mjx-container').count() < 200
+    page.locator('.math-tex').last.scroll_into_view_if_needed()
+    page.locator('.math-tex').last.locator('mjx-container').wait_for(state='attached', timeout=3000)
+    page.evaluate('reviewMath.complete()')
+    assert page.locator('mjx-container').count() == 280
+
+
+def test_fast_scroll_skips_transient_math_and_renders_on_return(chrome):
+    page = chrome.new_page(viewport={'width': 900, 'height': 600})
+    html = document(320).replace('<body>', '<body class="live-view"><style>.math-tex{display:block;height:80px}</style>')
+    page.set_content(html)
+    page.evaluate("""()=>{window.MathJax={startup:{promise:Promise.resolve()},tex2chtmlPromise:async text=>{
+        const math=document.createElement('mjx-container');math.textContent=text;return math;
+    }};mathDependencyReady()}""")
+    formulas = page.locator('.math-tex')
+    formulas.first.locator('mjx-container').wait_for(state='attached')
+    page.evaluate("""async()=>{
+        for(let y=800;y<=16000;y+=800){
+          scrollTo(0,y);
+          await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+        }
+    }""")
+    formulas.nth(202).locator('mjx-container').wait_for(state='attached', timeout=3500)
+    assert formulas.nth(100).locator('mjx-container').count() == 0
+    assert formulas.nth(100).text_content() == 'x_100'
+    formulas.nth(100).scroll_into_view_if_needed()
+    formulas.nth(100).locator('mjx-container').wait_for(state='attached', timeout=3500)
+    page.evaluate('window.print()')
+    assert page.evaluate('printed') == 320
+
+
+def _live_paper_with_distant_math(tmp_path, body):
+    from latex_review.live import build, ProjectSource, ComparisonSource
+    entry = tmp_path / 'main.tex'
+    entry.write_text(r'\begin{document}' + 'Opening paragraph. ' * 800 + '\n\n' + body + r'\end{document}')
+    report = tmp_path / 'report'
+    report.mkdir()
+    build(ProjectSource('new', tmp_path, entry.name, ComparisonSource('directory', str(tmp_path))), report)
+    return (report / 'report.html').as_uri()
+
+
+def test_live_reader_loads_math_once_on_demand_and_print_waits(tmp_path, chrome):
+    url = _live_paper_with_distant_math(tmp_path, 'The result is $x+1$. Another result $x+2$.')
+    calls = []
+    def engine(route):
+        calls.append(route.request.url)
+        route.fulfill(content_type='text/javascript', body="""MathJax.startup.promise=Promise.resolve();
+          MathJax.tex2chtmlPromise=async text=>{
+            const n=document.createElement('mjx-container');n.textContent=text;return n;
+          };""")
+
+    def open_paper():
+        page = chrome.new_page(viewport={'width': 900, 'height': 600})
+        page.route('**/tex-chtml.js', engine)
+        page.add_init_script('window.print=()=>window.printed=document.querySelectorAll("mjx-container").length')
+        page.goto(url, wait_until='networkidle')
+        return page
+
+    page = open_paper()
+    math = page.locator('main .math-tex')
+    assert math.count() == 2 and not calls
+    math.first.scroll_into_view_if_needed()
+    math.last.locator('mjx-container').wait_for(state='attached', timeout=4000)
+    assert len(calls) == 1
+    page.evaluate('window.print()')
+    assert page.evaluate('printed') == 2 and len(calls) == 1
+    page.close()
+    # A new tab starts at the top. Reload would restore the previous formula.
+    page = open_paper()
+    assert len(calls) == 1
+    page.evaluate('window.print()')
+    assert page.evaluate('printed') == 2 and len(calls) == 2
+
+
+def test_live_prioritize_offscreen_load_failure_preserves_sources(tmp_path, chrome):
+    url = _live_paper_with_distant_math(tmp_path, 'Each $x+1$. ' * 130)
+    page = chrome.new_page(viewport={'width': 900, 'height': 600})
+    calls = []
+    def fail(route):
+        calls.append(route.request.url)
+        route.abort()
+    page.route('**/tex-chtml.js', fail)
+    page.goto(url, wait_until='networkidle')
+    assert not calls
+    page.locator('main .math-tex').last.evaluate('el=>reviewMath.prioritize(el)')
+    page.wait_for_function('document.querySelector("#math-status").dataset.state==="failed"', timeout=5000)
+    result = page.evaluate('reviewMath.complete()')
+    assert result == {'errors': 130, 'total': 130, 'failed': True}
+    assert len(calls) == 1 and page.locator('.math-tex.preview-unavailable').all_text_contents() == ['x+1'] * 130

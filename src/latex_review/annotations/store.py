@@ -59,7 +59,7 @@ class AnnotationStore:
         return AnnotationSession(store, content)
 
     @contextmanager
-    def _locked(self):
+    def _locked(self, *, metadata_only=False):
         from ._storage import Database
         if any(p.is_symlink() for p in (self.directory, self.directory.parent, self.path,
                                        self.legacy_path, self.legacy_path.with_suffix('.json.migrated'), self.lock_path,
@@ -68,7 +68,9 @@ class AnnotationStore:
         self.directory.mkdir(parents=True, exist_ok=True)
         fd = os.open(self.lock_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
         try:
-            fcntl.flock(fd, fcntl.LOCK_EX)
+            fcntl.flock(fd, fcntl.LOCK_SH if metadata_only else fcntl.LOCK_EX)
+            if metadata_only and not self.path.exists():
+                fcntl.flock(fd, fcntl.LOCK_EX)
             database = Database(self.path, self.project_id, SCHEMA_VERSION)
             if not self.path.exists():
                 legacy = None
@@ -105,10 +107,18 @@ class AnnotationStore:
                         os.fsync(directory_fd)
                     finally:
                         os.close(directory_fd)
-            with database.transaction() as data:
+            transaction = database.transaction(readonly=True) if metadata_only else database.transaction()
+            with transaction as data:
                 if getattr(self, '_database_keeper', None):
                     data.defer_checkpoints()
                 yield data
+            # The transaction is committed. A rollback must leave the deferred
+            # version pending so that the next write includes its coordinates.
+            if getattr(self, '_deferred_version', False) and not metadata_only:
+                version = self._prepared_content['version_id']
+                if (version in data['versions'].original and
+                        data['versions'].cache.get(version) is self._prepared_content):
+                    self._deferred_version = False
         except sqlite3.DatabaseError as error:
             raise AnnotationError('批注数据库读取或提交失败') from error
         finally:
@@ -130,10 +140,15 @@ class AnnotationStore:
                 pass
             self._database_keeper = Database(self.path, self.project_id, SCHEMA_VERSION).keep_alive()
         with self._locked() as data:
-            self._content(data, content)
-            self._persist(data)
+            # Keep new versions in memory until an annotation transaction actually
+            # references them. Exports still include the current version.
+            existing = self._content(data, content)
+            inode = self.path.stat().st_ino
+            if existing is not None and existing != content:
+                self._persist(data)
         self._prepared_content = content
-        self._prepared_inode = self.path.stat().st_ino
+        self._prepared_inode = inode
+        self._deferred_version = existing is None
         self._prepared_content_hash = digest(content)
 
     def close(self):
@@ -143,7 +158,17 @@ class AnnotationStore:
 
     def _content(self, data, content):
         if getattr(self, '_prepared_content', None) is content and self.path.stat().st_ino == self._prepared_inode:
-            return None
+            if not self._deferred_version:
+                return None
+            # A different process may have stored this version since preparation.
+            existing = data['versions'].get(content['version_id'])
+            if existing is None:
+                data['versions'][content['version_id']] = content
+                return None
+            if _semantic_units(existing['units']) != _semantic_units(content['units']):
+                raise AnnotationConflict('同版本正文坐标不一致，请保留草稿并重新生成报告')
+            data['versions'][content['version_id']] = content
+            return existing
         validate_content(content)
         if content['project_id'] != self.project_id:
             raise AnnotationError('不能访问其他项目的批注')
@@ -170,7 +195,7 @@ class AnnotationStore:
 
     def _metadata(self, content):
         """Read identity/revision without constructing or relocating any thread."""
-        with self._locked() as data:
+        with self._locked(metadata_only=True) as data:
             return {'project_id': self.project_id, 'version_id': content['version_id'], 'revision': data['revision']}
 
     def _changes(self, content, since):
@@ -195,10 +220,12 @@ class AnnotationStore:
         from ._locations import LocationCache, expand_location
         threads = []
         cache = None
-        total = sum(not t.get('deleted_at') for t in data['threads'].values())
-        for value in data['threads'].values():
-            if value.get('deleted_at'):
-                continue
+        records = data['threads']
+        ids = records.active_ids() if hasattr(records, 'active_ids') else [
+            key for key, item in records.items() if not item.get('deleted_at')]
+        total = len(ids)
+        for key in ids:
+            value = records[key]
             # JSON round-trip restores independent public anchor objects, even when a transaction reuses immutable anchors.
             thread = json.loads(json.dumps(value, ensure_ascii=False))
             association = thread['associations'].get(content['version_id'])

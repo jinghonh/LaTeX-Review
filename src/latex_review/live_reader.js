@@ -13,6 +13,7 @@
   try { if(!readonly)saved = JSON.parse(sessionStorage.getItem(storageKey)); } catch (_) {}
   function jump(node) {
     if (!node) return;
+    if(!node.querySelector('.review-node'))window.reviewMath?.prioritize?.(node);
     node.scrollIntoView({block:'start'});
     node.setAttribute('tabindex', '-1'); node.focus({preventScroll:true});
   }
@@ -79,20 +80,104 @@
   });
   window.addEventListener('pagehide', remember);
   if (readonly || location.protocol !== 'http:' || location.hostname !== '127.0.0.1') return;
+  // Leave src and the asset link intact for offline copies, exports and printing.
+  if (document.querySelector('meta[name="latex-review-annotation-storage"]')?.content === 'disk') {
+    const figures = [...paper.querySelectorAll('.asset-card > img[loading="lazy"]')]
+      .filter(img => /^(assets|previews)\/.+\.(png|jpe?g)$/i.test(img.getAttribute('src')));
+    const widths = [480, 640, 800, 864, 960, 1080, 1280, 1600, 1920];
+    function choose(img) {
+      const pixels = img.parentElement.clientWidth * devicePixelRatio * (window.visualViewport?.scale || 1);
+      const width = pixels && widths.find(w => w >= pixels);
+      const candidate = width ? img.getAttribute('src') + '?preview=' + width : '';
+      if (candidate === img.srcset) return;
+      if (candidate) img.srcset = candidate;
+      else img.removeAttribute('srcset');
+    }
+    if (figures.length && window.ResizeObserver) {
+      const resize = new ResizeObserver(entries => {
+        for (const {target} of entries) choose(target.querySelector('img'));
+      });
+      const update = () => figures.forEach(choose);
+      for (const img of figures) {
+        choose(img);
+        resize.observe(img.parentElement);
+        img.addEventListener('error', () => {
+          if (img.hasAttribute('srcset')) img.removeAttribute('srcset');
+        });
+      }
+      window.addEventListener('resize', update);
+      window.visualViewport?.addEventListener('resize', update);
+      function originals() {
+        resize.disconnect();
+        window.removeEventListener('resize', update);
+        window.visualViewport?.removeEventListener('resize', update);
+        for (const img of figures) {
+          img.loading = 'eager';
+          img.removeAttribute('srcset');
+        }
+      }
+      const print = window.print;
+      window.print = async () => {
+        originals();
+        await Promise.allSettled(figures.map(img => img.decode()));
+        return print();
+      };
+      window.addEventListener('beforeprint', originals);
+    }
+  }
   let revision = LIVE_REVISION;
+  window.reviewLiveRevision = revision;
+  let refreshing = false;
+  function applyText(change) {
+    if (!change.old) return window.reviewRefreshTranslationUnit?.();
+    const node = document.getElementById('new-'+change.old);
+    const span = node?.querySelector(':scope > p > .review-sentence');
+    const item = window.reviewSearch.items.find(item=>item.target===node);
+    if (!span || span.childElementCount || span.textContent!==change.before ||
+        !item || item.citations.length || document.getElementById('new-'+change.new) ||
+        !document.getElementById('reference-preview')?.hidden ||
+        !window.reviewRefreshTranslationUnit?.(change.old,change.new)) return false;
+    node.id = 'new-'+change.new;
+    node.dataset.nodeId = change.new;
+    span.id = node.id+'-sentence-1';
+    span.textContent = change.text;
+    window.reviewSections.renameParagraph(change.old,change.new);
+    item.id = change.new;
+    item.text = change.text+' ';
+    find();
+    return true;
+  }
+  async function applyStatus(state) {
+    const status = document.getElementById('live-status');
+    if(status.textContent!==state.message)status.textContent=state.message;
+    status.hidden = state.message.startsWith('持续预览已启动') || state.message.startsWith('已更新当前论文');
+    if (state.revision===revision || refreshing || window.reviewAnnotations?.isBusy()) return;
+    const delivery=window.reviewAnnotationDelivery;
+    if (state.change && state.revision===revision+1) {
+      refreshing=true;
+      try {
+        if (await delivery?.refreshText(state.change,()=>applyText(state.change))) {
+          window.reviewLiveRevision=revision=state.revision;
+          return;
+        }
+      } catch (_) { /* Fall back to the normal version-checked reload. */ }
+      finally { refreshing=false; }
+    }
+    if (!window.reviewAnnotations?.isBusy() && delivery?.saveDrafts()!==false) {
+      remember(); location.reload();
+    }
+  }
+  document.addEventListener('review-live-status',event=>applyStatus(event.detail));
   async function check() {
     try {
       const response = await fetch('live-status.json', {cache:'no-store'});
       if (!response.ok) throw new Error('status');
-      const state = await response.json();
-      const status = document.getElementById('live-status');
-      status.textContent = state.message;
-      status.hidden = state.message.startsWith('持续预览已启动') || state.message.startsWith('已更新当前论文');
-      if (state.revision !== revision && !window.reviewAnnotations?.isBusy()) { remember(); location.reload(); }
+      applyStatus(await response.json());
     } catch (_) {
       const status = document.getElementById('live-status');
       status.textContent = '预览服务连接中断。'; status.hidden = false;
     }
   }
-  check(); setInterval(check, 1000);
+  document.addEventListener('review-legacy-status',check);
+  if(!window.reviewAnnotations){check();setInterval(check,1500);}
 })();

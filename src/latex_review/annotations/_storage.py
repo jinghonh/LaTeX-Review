@@ -31,6 +31,9 @@ class Records(MutableMapping):
             try:
                 payload = zlib.decompress(row[0]) if isinstance(row[0], bytes) else row[0]
                 self.cache[key] = json.loads(payload)
+                if self.table == 'versions':
+                    # Compare decoded JSON so reading a legacy row never repacks it.
+                    self.original[key] = payload.decode('utf-8') if isinstance(payload, bytes) else payload
             except (zlib.error, ValueError, UnicodeDecodeError) as error:
                 raise ValueError('批注记录读取失败') from error
         return self.cache[key]
@@ -96,6 +99,10 @@ class Records(MutableMapping):
             if payload == self.original.get(key):
                 continue
             changed.append(key)
+            original = payload
+            if self.table == 'versions' and len(payload) > 4096:
+                # The existing reader supports zlib blobs as well as JSON text.
+                payload = zlib.compress(payload.encode('utf-8'), level=1)
             if self.table == 'threads':
                 self.connection.execute('INSERT INTO threads(id,payload,deleted) VALUES(?,?,?) '
                     'ON CONFLICT(id) DO UPDATE SET payload=excluded.payload,deleted=excluded.deleted',
@@ -103,7 +110,7 @@ class Records(MutableMapping):
             else:
                 self.connection.execute(f'INSERT INTO {self.table}(id,payload) VALUES(?,?) '
                     'ON CONFLICT(id) DO UPDATE SET payload=excluded.payload', (key, payload))
-            self.original[key] = payload
+            self.original[key] = original
         self.removed.clear()
         return changed
 
@@ -183,11 +190,11 @@ class Database:
         return _Keeper(self)
 
     @contextmanager
-    def transaction(self):
+    def transaction(self, *, readonly=False):
         connection = self.connect()
         transaction = None
         try:
-            connection.execute('BEGIN IMMEDIATE')
+            connection.execute('BEGIN' if readonly else 'BEGIN IMMEDIATE')
             row = connection.execute('SELECT project_id,schema_version,revision FROM metadata WHERE id=1').fetchone()
             if row is None or row[:2] != (self.project_id, self.schema_version):
                 raise ValueError('批注数据库身份无效')

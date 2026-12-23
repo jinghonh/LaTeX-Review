@@ -85,7 +85,7 @@
   }
 
   function sentenceId(target) {
-    if ((live && mode.value !== 'bilingual') || target.closest('a,button,input,select,textarea,[data-annotation-latex]')) return '';
+    if ((live && (!installed.size || mode.value !== 'bilingual')) || target.closest('a,button,input,select,textarea,[data-annotation-latex]')) return '';
     const sentence = target.closest('.review-sentence,.translated-sentence');
     if (!sentence || sentence.dataset.unmatched) return '';
     const id = sentence.dataset.originalSentence || sentence.dataset.originalId || sentence.id;
@@ -557,11 +557,13 @@
     finally { polling = false; }
   }
 
+  let translating = false;
   async function translate(ids, retry = false) {
     if (readonly) return;
     mode.value = 'bilingual'; applyResults();
     const remaining = ids.filter(id => (retry || !results[id]) && !blockedStates[id]);
     if (!remaining.length) return;
+    translating = true;
     try {
       const configuration = await api('status');
       accept(configuration);
@@ -569,6 +571,7 @@
       accept(await api('start', {units: remaining, retry}));
       await poll();
     } catch (error) { showStatus(error.message); }
+    finally { translating = false; }
   }
 
   if (live) units.forEach(unit => {
@@ -681,5 +684,17 @@
       '已保存 ' + count + ' / ' + units.length + ' 段译文；继续翻译需启动本机服务。';
   }
   if (readonly) status.textContent = '历史快照只读 · 已保存 ' + Object.keys(results).length + ' 段译文';
+  if (localService && live) window.reviewRefreshTranslationUnit = (oldId,newId) => {
+    if (active || polling || translating || installed.size) return false;
+    if (!oldId) return true;
+    const from='new-'+oldId, to='new-'+newId;
+    const unit=units.find(u=>u.id===from), cell=liveCells.get(from);
+    if (!unit || !cell || states[from] || unit.error || unit.change_id!==from) return false;
+    cell.translation.querySelector('[data-translate-change]').dataset.translateChange=to;
+    liveCells.delete(from); liveCells.set(to,cell);
+    Object.assign(unit,{id:to, node_id:newId, change_id:to});
+    manifest.textContent=manifest.textContent.replaceAll(oldId,newId);
+    return true;
+  };
   if (localService) poll();
 })();

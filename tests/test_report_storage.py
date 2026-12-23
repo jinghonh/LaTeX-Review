@@ -98,3 +98,36 @@ def test_carried_compressed_backup_survives_reembedding(live_report):
     restored = embed_annotations(packed, content, include_assets=False)
     assert extract(restored, 'backup') == extract(original, 'backup')
     assert 'id="annotation-backup-gzip"' not in restored
+
+
+def test_corrupt_shared_resource_is_not_reused_and_cache_recovers(tmp_path):
+    root = tmp_path / '.latex-review'
+    relative = Path('assets/image.png')
+    for name in ('a', 'b', 'c'):
+        (root / name).mkdir(parents=True)
+    old = _write_managed(root/'a', relative, content=b'original')
+    old.write_bytes(b'damaged')
+    new = _write_managed(root/'b', relative, content=b'original')
+    reused = _write_managed(root/'c', relative, content=b'original')
+    assert new.read_bytes() == b'original' and new.samefile(reused)
+    assert old.read_bytes() == b'damaged'
+    _write_managed(root/'b', relative, content=b'original')
+    assert list(new.parent.iterdir()) == [new]
+
+
+def test_orphan_budget_keeps_linked_reports_and_unknown_files(tmp_path, monkeypatch):
+    from latex_review import resource_cache
+    root = tmp_path/'.latex-review'
+    directory = root/'live'
+    directory.mkdir(parents=True)
+    active = _write_managed(directory, Path('assets/current.png'), content=b'current')
+    stale = _write_managed(directory, Path('assets/old.png'), content=b'old')
+    stale.unlink()
+    cache = root/'resource-cache'
+    unrelated = cache/('f'*64)
+    unrelated.write_bytes(b'foreign')
+    monkeypatch.setattr(resource_cache, 'MAX_ORPHAN_BYTES', 0)
+    resource_cache.prune_resources(directory)
+    assert unrelated.read_bytes() == b'foreign'
+    assert active.read_bytes() == b'current' and active.stat().st_nlink == 2
+    assert len(list(cache.iterdir())) == 2

@@ -2,12 +2,15 @@
 from __future__ import annotations
 
 import argparse
+from dataclasses import dataclass, replace
 from hashlib import sha256
-from html import escape
+from html import escape, unescape
 import json
 import os
+import re
 from pathlib import Path
 import sys
+import time
 from threading import Thread
 import webbrowser
 
@@ -21,9 +24,11 @@ from .sources import ProjectSource, SourceError
 from .structure import parse_project
 
 
-def fingerprint(root: Path, output: Path, *, cache_directory: Path | None = None) -> str:
+def fingerprint(root: Path, output: Path, *, cache_directory: Path | None = None, inputs=None) -> str:
     """内容指纹包括新增、删除文件；服务产物不会触发刷新。"""
     digest = sha256()
+    if inputs is not None:
+        digest.update(repr(inputs).encode())
     from .local_paths import state_directory
     excluded = (output, state_directory()) + ((cache_directory,) if cache_directory else ())
     for current, dirs, files in os.walk(root, followlinks=False):
@@ -36,9 +41,86 @@ def fingerprint(root: Path, output: Path, *, cache_directory: Path | None = None
             path = folder / name
             if path.is_symlink() or any(path.resolve().is_relative_to(excluded_path) for excluded_path in excluded):
                 continue
-            digest.update(str(path.relative_to(root)).encode())
-            digest.update(path.read_bytes())
+            name = str(path.relative_to(root))
+            digest.update(name.encode())
+            if inputs is not None:
+                # The expanded dependencies already have content digests. Fence
+                # remaining paths by inode and timestamps across worker handoff.
+                if name not in inputs.files:
+                    stat = path.stat()
+                    digest.update(str((stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)).encode())
+                continue
+            with path.open('rb') as stream:
+                for chunk in iter(lambda: stream.read(256 * 1024), b''):
+                    digest.update(chunk)
     return digest.hexdigest()
+
+
+@dataclass(frozen=True)
+class _Inputs:
+    config: dict
+    files: dict
+    graphics: dict
+    resolution: tuple
+
+
+def _input_key(source):
+    """Re-resolve candidates on notifications, including formerly missing inputs."""
+    from .cache import dependency_fingerprints
+    from .numbering import current_labels
+    from .project_profile import settings
+    config = settings(source)
+    if config.get('compile', {}).get('enabled', False):
+        return None  # TeX may open arbitrary other project files.
+    expanded = source.expand()
+    files = dependency_fingerprints(expanded)
+    graphics = {dep.file: files[dep.file] for dep in expanded.dependencies if dep.kind == 'graphic'}
+    resolution = (expanded.dependencies, expanded.diagnostics, expanded.external_labels, expanded.external_prefixes,
+                  expanded.uncertain_external_prefixes, current_labels(expanded, expanded.source_map.files))
+    return _Inputs(config, files, graphics, resolution)
+
+
+_VERSION = re.compile(r'<meta name="latex-review-annotation-version" content="([a-f0-9]{64})">')
+_PLAIN_PARAGRAPH = re.compile(
+    r'<div class="review-node node-paragraph" id="new-(paragraph-[a-f0-9]{16})" '
+    r'data-node-id="\1" data-side="new"><p><span class="review-sentence" '
+    r'id="new-\1-sentence-1">([^<]{1,8192})</span></p></div>')
+
+
+def _text_change(previous, candidate, revision):
+    """Only patch a single plain sentence when the entire remaining page is identical."""
+    try:
+        old = (previous / 'report.html').read_text(encoding='utf-8')
+        new = (candidate / 'report.html').read_text(encoding='utf-8')
+    except (OSError, UnicodeError):
+        return None
+    before, after = _VERSION.search(old), _VERSION.search(new)
+    if not before or not after:
+        return None
+    old = old.replace(before[0], after[0], 1).replace(
+        f'let revision = {revision};', f'let revision = {revision + 1};', 1)
+    change = dict(previous=before[1], version=after[1], revision=revision + 1)
+    if old == new:
+        return change
+    for a, b in zip(_PLAIN_PARAGRAPH.finditer(old), _PLAIN_PARAGRAPH.finditer(new)):
+        if a[0] == b[0]:
+            continue
+        # Three DOM attributes, reader data and three translation fields.
+        # Extra references, links, labels or other differences require a reload.
+        if (old.count(a[1]) == new.count(b[1]) == 7 and b[1] not in old
+                and old.replace(a[0], b[0], 1).replace(a[1], b[1]) == new):
+            return dict(change, old=a[1], new=b[1], before=unescape(a[2]), text=unescape(b[2]))
+        break
+    return None
+
+
+def _release_render_cache():
+    from .preview import release_dom_cache
+    from .text_diff import _memoized_sentences
+    from .annotations import html_fragments
+    release_dom_cache()
+    _memoized_sentences.cache_clear()
+    html_fragments.release_cache()
 
 
 def _write(path: Path, content: str) -> None:
@@ -64,13 +146,14 @@ def build(source: ProjectSource, output: Path, revision: int = 1) -> list[str]:
         compile_diagnostics = list(issues)
         if status.pdf:
             compiled_link = f'<p><a href="{status.pdf}" target="_blank">打开编译 PDF</a></p>'
-            from dataclasses import replace
             numbering = output / "compiled" / source.side / "numbering.json"
             if numbering.is_file():
                 project = replace(project, compiled_numbering=json.loads(numbering.read_text()))
     units = build_current_units(project)
     _write(output / "translation-units.json", json.dumps(units, ensure_ascii=False))
-    assets, diagnostics = _figure_assets(None, project, output, _pdf_converters(source, output), 15)
+    from .pdf_cache import conversion_batch
+    with conversion_batch(source.root):
+        assets, diagnostics = _figure_assets(None, project, output, _pdf_converters(source, output), 15)
     preview = render_preview(None, project, figure_assets=assets,
                              sentence_highlights={(unit['side'], unit['node_id']): frozenset() for unit in units})
     from .annotations import MANIFEST, build_content
@@ -178,6 +261,14 @@ def run_worker(recipe, stop):
         events = stack.enter_context(ProjectEvents(root, output, cache, force_polling=recipe['poll_files'],
                                                    extra_files=(Path(recipe['config']), profile_directory(root) / 'project.toml')))
         initial = events.generation
+        # Capture before building: an edit during the build must still be seen.
+        try:
+            last_key = _input_key(source)
+        except (SourceError, OSError):
+            # A save may straddle fingerprinting. Let build report a persistent
+            # failure and never skip the next event after an uncertain read.
+            last_key = None
+        style_files = events.style_files
         revision = 1
         from .local_reports import copy_report
         from .report_directory import report_directory
@@ -207,7 +298,7 @@ def run_worker(recipe, stop):
                                annotation_project_root=root)
         stack.callback(server.server_close)
         server.local_nonce = recipe['nonce']
-        thread = Thread(target=server.serve_forever, kwargs={'poll_interval': .1}, daemon=True)
+        thread = Thread(target=server.serve_forever, kwargs={'poll_interval': .4}, daemon=True)
         thread.start()
         _write(output / 'live-status.json', json.dumps({'revision': revision, 'message': '持续预览已启动。'}, ensure_ascii=False))
         ready = {'nonce': recipe['nonce'], 'pid': os.getpid(),
@@ -218,24 +309,47 @@ def run_worker(recipe, stop):
         previous = initial
         # A source save between candidate generation and watcher creation must
         # trigger a refresh, even if the new watcher has not seen an event.
-        pending = bool(recipe.get('candidate')) and recipe.get('source_fingerprint') != fingerprint(root, output, cache_directory=cache)
+        pending = bool(recipe.get('candidate')) and recipe.get('source_fingerprint') != fingerprint(
+            root, output, cache_directory=cache, inputs=last_key)
+        if pending or events.generation != initial:
+            last_key = None
         warning = ''
+        release_at = time.monotonic() + 300
         try:
             while not stop.is_set():
-                current = events.wait(previous, timeout=.2)
+                current = events.wait(previous, timeout=.7)
+                if release_at and time.monotonic() >= release_at:
+                    _release_render_cache()
+                    release_at = None
                 if stop.is_set():
                     break
                 if current != previous or pending:
                     previous, pending = current, False
                     try:
                         with rebuild_lock(output):
+                            source = replace(source, configuration=_config(Path(recipe["config"]), recipe["config_explicit"]))
+                            key = _input_key(source)
+                            styles = events.style_files
+                            if key is not None and key == last_key and styles == style_files:
+                                continue
                             with report_directory(output) as candidate:
-                                from dataclasses import replace
-                                source = replace(source, configuration=_config(Path(recipe["config"]), recipe["config_explicit"]))
                                 messages = build(source, candidate.directory, revision + 1)
+                                # Graphic URLs are path-based. A replaced image can
+                                # require a reload even when the markup is identical.
+                                change = None
+                                if (key and last_key and key.graphics == last_key.graphics
+                                        and key.config == last_key.config and styles == style_files):
+                                    change = _text_change(output, candidate.directory, revision)
+                        server.live_change = change
+                        # A second edit (including a revert) may have arrived
+                        # between fingerprinting and the renderer reading files.
+                        last_key = key if events.generation == current else None
+                        style_files = styles
+                        release_at = time.monotonic() + 300
                         revision += 1
                         message = events.warning + f'已更新当前论文。预览诊断：{len(messages)} 项。'
                     except (OSError, ValueError, RuntimeError, SourceError) as exc:
+                        last_key = None
                         message = f'更新失败，保留上次预览：{exc}'
                     _write(output / 'live-status.json', json.dumps({'revision': revision, 'message': message}, ensure_ascii=False))
                 elif events.warning != warning:

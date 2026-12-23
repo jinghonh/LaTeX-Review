@@ -141,3 +141,42 @@ def test_compressed_receipt_retry_preserves_exact_result(tmp_path):
     assert isinstance(payload,bytes) and len(payload)<12000
     assert AnnotationStore.open(content).execute(envelope(content, request),incremental=True)==first
     assert store.metadata()['revision']==1
+
+
+def test_reading_does_not_archive_unreferenced_versions_and_first_write_is_durable(tmp_path):
+    from test_annotations import mutate
+    root = tmp_path / 'paper'
+    first, _ = content_at(root, 'Never annotated.')
+    reader = AnnotationStore.open(first, keep_alive=True)
+    try:
+        assert reader.read()['threads'] == []
+        assert reader.export()['versions'] == {first['version_id']: first}
+    finally:
+        reader.close()
+    second, _ = content_at(root, 'Selected. ' + 'Repeated table text. ' * 320)
+    reader = AnnotationStore.open(second, keep_alive=True)
+    try:
+        mutate(reader, 'create', selection=select(second, 'Selected'), body='Keep', author=AUTHOR, category='note')
+    finally:
+        reader.close()
+    bundle = AnnotationStore.open(second).export()
+    assert set(bundle['versions']) == {second['version_id']}
+    assert bundle['versions'][second['version_id']] == second
+    assert next(iter(bundle['threads'].values()))['messages'][0]['body'] == 'Keep'
+
+
+def test_deferred_version_survives_rollback_and_retry(tmp_path, monkeypatch):
+    _, content, request = setup(tmp_path)
+    with AnnotationStore.open(content, keep_alive=True) as store:
+        persist = Database.persist
+        def failing(data):
+            persist(data)
+            raise OSError('rollback first version')
+        with monkeypatch.context() as patch:
+            patch.setattr(Database, 'persist', staticmethod(failing))
+            with pytest.raises(OSError):
+                store.execute(envelope(content, request), incremental=True)
+        assert not stored_ids(content, 'versions')
+        store.execute(envelope(content, request), incremental=True)
+        assert content['version_id'] in stored_ids(content, 'versions')
+        assert len(store.read()['threads']) == 1

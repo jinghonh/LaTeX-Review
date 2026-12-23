@@ -73,6 +73,23 @@
     }
     return best;
   }
+  // Keep the full fallback for first paint, jumps and hidden comparison panels.
+  const nearby = new Set();
+  if (typeof IntersectionObserver !== 'undefined') {
+    const visible = new IntersectionObserver(records=>{
+      for(const item of records) {
+        if(item.isIntersecting)nearby.add(item.target);
+        else nearby.delete(item.target);
+      }
+    }, {rootMargin:'300px 0px'});
+    function observe() {
+      visible.disconnect();
+      nearby.clear();
+      for (const p of papers) for (const node of p.querySelectorAll(content)) visible.observe(node);
+    }
+    observe();
+    document.addEventListener('review-translations-updated', observe);
+  }
   function capture(paper) {
     if (!paper.getClientRects().length) return null;
     const scroll = scroller(paper), view = viewport(paper, scroll), rect = paper.getBoundingClientRect();
@@ -85,21 +102,25 @@
     let element = range?.startContainer.parentElement.closest(content);
     if (!element) {
       let distance = Infinity;
-      for (const node of paper.querySelectorAll(content)) {
-        if (node.closest(excluded) || !node.getClientRects().length) continue;
-        const bounds = node.getBoundingClientRect();
-        const delta = Math.max(bounds.top - y, y - bounds.bottom, 0);
-        if (delta < distance) { distance = delta; element = node; }
+      function nearest(nodes) {
+        for (const node of nodes) {
+          if (!paper.contains(node) || node.closest(excluded) || !node.getClientRects().length) continue;
+          const bounds = node.getBoundingClientRect();
+          const delta = Math.max(bounds.top - y, y - bounds.bottom, 0);
+          if (delta < distance) { distance = delta; element = node; }
+        }
       }
+      nearest(nearby);
+      if(distance>0)nearest(paper.querySelectorAll(content));
     }
     if (!element) return null;
     if (!range) range = nearestTextRange(element, y);
     const bounds = range?.getBoundingClientRect() || element.getBoundingClientRect();
     return {paper, scroll, range, element, ratio: (bounds.top - view.top) / (view.bottom - view.top)};
   }
-  function remember() {
+  function remember(currentDimensions = signature()) {
     readingMode = mode();
-    dimensions = signature();
+    dimensions = currentDimensions;
     anchors = papers.map(capture).filter(Boolean);
     // Only one paper controls each shared scroller; prefer the new paper.
     anchors = [...new Map(anchors.map(anchor => [anchor.scroll, anchor])).values()];
@@ -151,7 +172,7 @@
         enableNativeAnchoring(true);
       }
       expectedScroll.delete(target);
-      remember();
+      remember(dimensions);
     }
   }
   window.reviewReadingPosition = Object.freeze({isResizing: () => mode() === readingMode && (restoring || signature() !== dimensions)});

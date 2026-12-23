@@ -1,12 +1,14 @@
 (() => {
   'use strict';
-  const data = JSON.parse(document.getElementById('reader-data').textContent);
+  const data = window.reviewSections?.readerData || JSON.parse(document.getElementById('reader-data').textContent);
+  // Detached clones in the live document can fetch every lazy image.
+  const inert = document.implementation.createHTMLDocument('');
   const normalize = text => text.toLocaleLowerCase();
   const items = [];
   data.nodes.forEach(item => {
     const target = document.getElementById(item.side + '-' + item.id);
     if (!target?.classList.contains('review-node')) return;
-    const copy = target.cloneNode(true);
+    const copy = inert.importNode(target,true);
     copy.querySelectorAll('.review-node,.change-anchor,.inline-change,.change-review-editor,.translation-block,.deletion-marker,.change-trigger,.annotation-card,.annotation-toolbar,.annotation-mark,.translation-item-controls,button,input,select,textarea').forEach(node => {
       if (node.classList.contains('change-trigger') || node.classList.contains('annotation-mark'))
         node.replaceWith(...node.childNodes);
@@ -24,7 +26,7 @@
         const translatedText = Array.from(item.target.querySelectorAll('.translation-block'))
           .filter(block => block.closest('.review-node') === item.target)
           .map(block => {
-            const copy = block.cloneNode(true);
+            const copy = inert.importNode(block,true);
             copy.querySelectorAll('.translation-label,.annotation-card,.review-node,button,input,select,textarea')
               .forEach(node => node.remove());
             return copy.textContent;

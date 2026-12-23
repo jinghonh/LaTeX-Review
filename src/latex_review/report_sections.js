@@ -124,6 +124,28 @@
     });
     for (let parent = active?.parent; parent; parent = parent.parent) if (parent.details) parent.details.open = true;
   }
+  const titles = headings.filter(node=>node.side==='new').map(node=>{
+    const target=document.getElementById('new-'+node.id);
+    return {node,title:target && Array.from(target.children).find(el=>/^H[1-6]$/.test(el.tagName))};
+  }).filter(item=>item.title);
+  // Read a heading only when the binary search visits it. Geometry remains
+  // valid through ordinary scrolling, but never across a reflow.
+  const positions = new Map();
+  if (data.live) {
+    const invalidate = () => positions.clear();
+    if (typeof ResizeObserver !== 'undefined') {
+      const observer = new ResizeObserver(invalidate);
+      observer.observe(document.querySelector('main'));
+      observer.observe(toolbar);
+    }
+    window.addEventListener('resize', invalidate);
+    window.addEventListener('review-math-ready', invalidate);
+    document.addEventListener('review-translations-updated', invalidate);
+    document.addEventListener('review-sections-changed', invalidate);
+    document.addEventListener('annotation-layout', invalidate);
+    document.addEventListener('load', invalidate, true);
+    document.fonts?.addEventListener?.('loadingdone', invalidate);
+  }
   let scheduled = false;
   function track() {
     if (scheduled) return;
@@ -135,14 +157,28 @@
       const scroller = document.body.classList.contains('sync-scroll-view') ? document.querySelector('main') : side;
       const threshold = compare ? scroller.getBoundingClientRect().top + 40 : document.querySelector('.report-controls').getBoundingClientRect().bottom + 40;
       let active;
-      headings.filter(node => node.side === 'new').forEach(node => {
-        const target = document.getElementById('new-' + node.id);
-        const title = target && Array.from(target.children).find(child => /^H[1-6]$/.test(child.tagName));
-        if (!title || !title.getClientRects().length) return;
-        // A chapter jump stops at its CSS scroll margin, which can exceed the toolbar height.
-        const activationLine = compare ? threshold : Math.max(threshold, (parseFloat(getComputedStyle(title).scrollMarginTop) || 0) + 1);
-        if (title.getBoundingClientRect().top <= activationLine) active = byNode.get('new-' + node.id);
-      });
+      // Live headings follow document order. Compare mode may hide or reorder
+      // nodes, so retain its visible-heading scan.
+      const passed = title => title.getBoundingClientRect().top <= (compare ? threshold :
+        Math.max(threshold,(parseFloat(getComputedStyle(title).scrollMarginTop)||0)+1));
+      if(data.live){
+        let low=0, high=titles.length;
+        while(low<high){
+          const mid=(low+high)>>1;
+          const title = titles[mid].title;
+          if (!positions.has(title)) positions.set(title, {
+            top: title.getBoundingClientRect().top + window.scrollY,
+            inset: (parseFloat(getComputedStyle(title).scrollMarginTop) || 0) + 1
+          });
+          const {top, inset} = positions.get(title);
+          if (top <= window.scrollY + Math.max(threshold, inset)) low = mid + 1;
+          else high = mid;
+        }
+        if(low)active=byNode.get('new-'+titles[low-1].node.id);
+      }else{
+        for(const {node,title} of titles)
+          if(title.getClientRects().length&&passed(title))active=byNode.get('new-'+node.id);
+      }
       // A short paper can clamp a chapter jump at the document bottom before
       // its heading reaches the activation line. Keep that visible, explicitly
       // chosen chapter current until scrolling away, rather than selecting an
@@ -168,6 +204,16 @@
   document.getElementById('close-sections').addEventListener('click', () => { open(false); toggle.focus(); });
   document.addEventListener('keydown', event => { if (event.key === 'Escape' && !panel.hidden) { open(false); toggle.focus(); } });
   window.reviewSections = {
+    readerData: data,
+    renameParagraph(oldId,newId) {
+      positions.clear();
+      const item = nodes.get('new-'+oldId);
+      nodes.delete('new-'+oldId);
+      item.id = newId;
+      nodes.set('new-'+newId,item);
+      const tag = document.getElementById('reader-data');
+      tag.textContent = tag.textContent.replaceAll(oldId,newId);
+    },
     close() { open(false); }, counts,
     snapshot() { return {open: !panel.hidden, expanded: entries.filter(entry => entry.details?.open).map(entry => entry.node.side + '-' + entry.node.id)}; },
     restore(saved) {

@@ -387,11 +387,16 @@
 
     function announce(message) { $('#notice').textContent = message; }
 
-    async function api(path, body) {
-      const response = await fetch(path, body === undefined ? { cache: 'no-store' } : {
+    const validators = new Map();
+    async function api(path, body, conditional=false) {
+      const response = await fetch(path, body === undefined ? { cache: 'no-store',
+        headers: conditional && validators.has(path) ? {'If-None-Match':validators.get(path)} : {} } : {
         method: 'POST', headers: { 'Content-Type': 'application/json', 'X-LaTeX-Review-Token': token },
         body: JSON.stringify(body)
       });
+      if (response.status===304 && conditional) return null;
+      if (response.ok && body===undefined && response.headers.has('ETag'))
+        validators.set(path,response.headers.get('ETag'));
       const value = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(value.message || value.error || `请求失败（${response.status}）`);
       return value;
@@ -791,10 +796,16 @@
       }));
     }
 
-    async function refresh() {
-      if (state.refreshing) return;
+    let lastFullRefresh=0;
+    async function refresh(periodic=false) {
+      if (state.refreshing) {
+        if(periodic!==true)state.refreshAgain=true;
+        return;
+      }
       state.refreshing = true;
       try {
+        const full=periodic!==true || state.pending.size || state.errors.size || Date.now()-lastFullRefresh>30000;
+        const hadPending=state.pending.size;
         await pollOperations();
         const sources = [
           ['papers', '/api/v1/papers', value => { state.papers = value.papers || []; state.loaded = true; }],
@@ -805,8 +816,14 @@
           }],
           ['reports', '/api/v1/history/reports', value => { state.reports = value.reports || []; state.reportErrors = value.errors || []; }]
         ];
+        let changed=full||hadPending;
         await Promise.all(sources.map(async ([key, path, apply]) => {
-          try { apply(await api(path)); state.errors.delete(key); }
+          if(!full && key!=='papers' && key!==state.view && state.view!=='failures' && !state.selected)return;
+          try {
+            const data=await api(path,undefined,!full);
+            if(data){apply(data);changed=true;}
+            state.errors.delete(key);
+          }
           catch (error) { state.errors.set(key, `${{ papers: '论文', operations: '操作历史', reports: '报告历史' }[key]}同步失败：${error.message}`); }
         }));
         state.operations.forEach(op => track(op));
@@ -815,9 +832,11 @@
           if (s.operation_id && busyStates.has(s.state)) track({ ...s, paper_id: p.paper_id, kind });
         }));
         $('#sync-status').textContent = state.errors.size ? '同步未完成 · 5 秒后重试' : `已同步 ${new Date().toLocaleTimeString('zh-CN', { hour12: false })}`;
-        render();
+        if(full)lastFullRefresh=Date.now();
+        if(changed||state.errors.size)render();
       } finally {
         state.refreshing = false;
+        if(state.refreshAgain){state.refreshAgain=false;refresh();}
       }
     }
 
@@ -896,6 +915,7 @@
       if (!target) return;
       if (target.dataset.view) {
         state.view = target.dataset.view;
+        if(Date.now()-lastFullRefresh>5000)refresh();
         state.limit = 30;
         render();
         return;
@@ -992,7 +1012,8 @@
     });
     themeMedia.addEventListener('change', event => { if (!explicitTheme) setTheme(event.matches ? 'dark' : 'light'); });
     refresh();
-    setInterval(refresh, 5000);
+    setInterval(()=>{if(!document.hidden)refresh(true);}, 5000);
+    document.addEventListener('visibilitychange',()=>{if(!document.hidden)refresh();});
   </script>
 </body>
 </html>

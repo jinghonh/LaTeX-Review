@@ -22,8 +22,9 @@ def main(argv=None):
     state = state_directory()
     import logging
     from logging.handlers import RotatingFileHandler
-    logger = logging.getLogger('latex_review.worker')
-    logger.setLevel(logging.INFO)
+    # plasTeX installs a stderr handler on named loggers. The daemon owns
+    # its rotating file and must not emit a second copy through stderr.
+    logger = logging.Logger('latex_review.worker', logging.INFO)
     log_path = Path(recipe['log'])
     log_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     handler = RotatingFileHandler(log_path, maxBytes=5 * 1024**2, backupCount=5)
@@ -64,7 +65,7 @@ def main(argv=None):
         with ExitStack() as stack:
             if recipe['kind'] == 'build-live':
                 stack.enter_context(file_lock(state / 'slots' / f"{recipe['paper_id']}.live.job.lock"))
-                from .live import build, fingerprint
+                from .live import build, fingerprint, _input_key
                 from .contract import ComparisonSource
                 from .sources import ProjectSource
                 from .report_rebuild import rebuild_lock
@@ -75,7 +76,8 @@ def main(argv=None):
                                        ComparisonSource('directory', recipe['root']),
                                        configuration=_config(Path(recipe['config']), recipe.get('config_explicit', False)))
                 with rebuild_lock(Path(recipe['output'])):
-                    source_fingerprint = fingerprint(source.root, Path(recipe['output']), cache_directory=Path(recipe['cache']))
+                    source_fingerprint = fingerprint(source.root, Path(recipe['output']),
+                                                     cache_directory=Path(recipe['cache']), inputs=_input_key(source))
                     build(source, candidate)
                 if stop.is_set():
                     return 4

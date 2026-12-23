@@ -334,3 +334,68 @@ def test_lightweight_http_export_embeds_pdf_and_preserves_annotations(live_repor
             assert len(AnnotationStore.open(load_content(output)).export()['threads'])==1
             context.close();p.close()
         finally:server.shutdown();worker.join()
+
+
+def test_live_draft_fits_small_quota_and_failed_write_prevents_reload(live_report, chrome):
+    root, entry, output, source = live_report
+    with create_server(output, annotation_project_root=root) as server:
+        worker = Thread(target=server.serve_forever)
+        worker.start()
+        try:
+            page = chrome.new_page()
+            page.add_init_script("""const put=Storage.prototype.setItem;
+              Storage.prototype.setItem=function(k,v) {
+                if(k.startsWith('latex-review-drafts:') && (window.outOfSpace || v.length>4000))
+                  throw new DOMException('full','QuotaExceededError');
+                return put.call(this,k,v);
+              }""")
+            ready(page, f'http://127.0.0.1:{server.server_port}/report.html')
+            page.evaluate("""()=>{const u=reviewAnnotations.getContent().units.find(u=>u.text.startsWith('Stable'));
+              reviewAnnotations.openComposer('create',null,{unit_id:u.id,start:0,end:6,quote:'Stable'})}""")
+            editor = page.get_by_label('批注正文', exact=True)
+            editor.fill('Small draft')
+            page.reload()
+            page.wait_for_function('window.reviewAnnotationDeliveryReady')
+            assert editor.input_value() == 'Small draft'
+            page.evaluate('window.outOfSpace=true')
+            editor.fill('Latest unsaved text')
+            assert page.get_by_role('alert').filter(has_text='草稿').is_visible()
+            (output/'live-status.json').write_text(json.dumps({'revision':2,'message':'updated'}))
+            page.wait_for_timeout(2400)
+            assert editor.input_value() == 'Latest unsaved text'
+        finally:
+            server.shutdown()
+            worker.join()
+
+
+def test_live_annotation_without_body_math_loads_engine_and_reopens(live_report, chrome, tmp_path):
+    root, _, output, _ = live_report
+    requests = []
+    def engine(route):
+        requests.append(route.request.url)
+        route.fulfill(content_type='text/javascript', body="""MathJax.startup.promise=Promise.resolve();
+          MathJax.tex2chtmlPromise=async text=>{
+            const n=document.createElement('mjx-container');n.textContent=text;return n;
+          };""")
+    with create_server(output, annotation_project_root=root) as server:
+        worker = Thread(target=server.serve_forever)
+        worker.start()
+        try:
+            page = chrome.new_page()
+            page.route('**/tex-chtml.js', engine)
+            page.goto(f'http://127.0.0.1:{server.server_port}/report.html')
+            page.wait_for_function('window.reviewAnnotationDeliveryReady')
+            assert page.evaluate('reviewMath.complete().then(r=>r.total)') == 0
+            assert not requests
+            create(page, 'Please check $x+1$.')
+            formula = page.locator('.annotation-formula mjx-container').first
+            formula.wait_for(state='attached', timeout=4000)
+            assert formula.text_content() == 'x+1' and len(requests) == 1
+            path = tmp_path/'annotated.html'
+            path.write_text(page.evaluate('reviewAnnotationDelivery.exportHTML()'))
+            page.goto(path.as_uri())
+            formula.wait_for(state='attached', timeout=4000)
+            assert formula.text_content() == 'x+1' and len(requests) == 2
+        finally:
+            server.shutdown()
+            worker.join()

@@ -1,4 +1,4 @@
-(function(){
+(function(deferredURL){
   'use strict';
   window.MathJax={loader:{load:['[tex]/boldsymbol']},startup:{typeset:false},tex:{packages:{'[+]':['ams','newcommand','boldsymbol']}}};
   const status=document.getElementById('math-status'),states=new WeakMap();
@@ -15,8 +15,43 @@
   }
   // tex2chtml only returns DOM; CSS for newly used structures (e.g. \tag tables) needs a stylesheet update.
   function refreshStyles(){const doc=window.MathJax?.startup?.document;if(!doc?.updateDocument)return;try{doc.clear?.();doc.updateDocument();}catch(error){window.reviewRenderDiagnostics.push({kind:'math-style',reason:String(error.message||error)});}}
-  function pending(){return [...document.querySelectorAll('.math-tex')].filter(node=>!states.has(node)&&!node.querySelector('mjx-container'));}
-  function update(){status.dataset.state=failed?'failed':errors?'partial':'ready';status.textContent=failed?'在线公式排版不可用；保留公式原文。':errors?'部分公式暂无法预览；保留公式原文。':'公式排版完成。';window.dispatchEvent(new Event('review-math-ready'));}
+  const lazy=document.body.classList?.contains('live-view') &&
+    document.querySelectorAll('.math-tex').length>120 && typeof IntersectionObserver!=='undefined';
+  const eligible=new WeakSet(), urgent=new WeakSet();
+  let flushAll=false, settleTimer=0;
+  const viewport=lazy && new IntersectionObserver(entries=>{
+    for(const entry of entries){
+      if(entry.isIntersecting)eligible.add(entry.target);
+      else eligible.delete(entry.target);
+    }
+    if(!settleTimer && entries.some(entry=>entry.isIntersecting))drain();
+  },{rootMargin:'1200px 0px'});
+  if(lazy){
+    let lastTime=-Infinity,lastY=window.scrollY;
+    window.addEventListener('scroll',()=>{
+      if(flushAll||failed)return;
+      const now=performance.now(),elapsed=now-lastTime;
+      // Only defer a burst of fast moves. A single jump remains immediate.
+      const fast=elapsed<130 && Math.abs(window.scrollY-lastY)>elapsed*1.6;
+      lastTime=now;lastY=window.scrollY;
+      if(!fast)return;
+      clearTimeout(settleTimer);
+      settleTimer=setTimeout(()=>{settleTimer=0;drain();},160);
+    },{passive:true});
+  }
+  function requested(node){
+    return !lazy||flushAll||failed||urgent.has(node)||(!settleTimer&&eligible.has(node));
+  }
+  function pending(all=false){
+    const nodes=[];
+    for(const node of document.querySelectorAll('.math-tex')){
+      if(states.has(node)||node.querySelector('mjx-container'))continue;
+      if(all||requested(node))nodes.push(node);
+      else viewport.observe(node);
+    }
+    return nodes;
+  }
+  function update(){status.dataset.state=failed?'failed':errors?'partial':'ready';status.textContent=failed?'在线公式排版不可用；保留公式原文。':errors?'部分公式暂无法预览；保留公式原文。':(lazy&&pending(true).length?'可见公式排版完成，滚动时继续排版。':'公式排版完成。');window.dispatchEvent(new Event('review-math-ready'));}
   async function drain(){
     if(running)return running;
     if(!engine&&!failed)return;
@@ -28,7 +63,8 @@
         const start=performance.now();let count=0;
         while(index<nodes.length){
           const node=nodes[index++];
-          if(!node.isConnected||states.has(node))continue;
+          if(!node.isConnected||states.has(node)||!requested(node))continue;
+          if(viewport)viewport.unobserve(node);
           const latex=source(node),before=node.textContent;node.dataset.reviewMathSource=latex;states.set(node,'running');
           try{
             if(failed)throw Error('公式引擎不可用');
@@ -47,13 +83,50 @@
     })().finally(()=>{running=null;});
     return running;
   }
-  function dependencyFailed(){if(engine||failed)return;failed=true;clearTimeout(timer);drain();}
-  const timer=setTimeout(dependencyFailed,10000);
+  let timer,preload,resolveDependency;
+  const dependency=new Promise(resolve=>{resolveDependency=resolve;});
+  function dependencyFailed(){
+    if(engine||failed)return;
+    failed=true;clearTimeout(timer);resolveDependency();drain();
+  }
   window.mathDependencyFailed=dependencyFailed;
   window.mathDependencyReady=function(){
     if(!window.MathJax?.startup?.promise){dependencyFailed();return;}
-    MathJax.startup.promise.then(()=>{if(failed)return;if(!MathJax.tex2chtmlPromise){dependencyFailed();return;}clearTimeout(timer);engine=true;drain();},dependencyFailed);
+    MathJax.startup.promise.then(()=>{
+      if(failed)return;
+      if(!MathJax.tex2chtmlPromise){dependencyFailed();return;}
+      clearTimeout(timer);engine=true;resolveDependency();drain();
+    },dependencyFailed);
   };
+  function ensureEngine(){
+    if(deferredURL&&!timer&&!engine&&!failed){
+      preload?.disconnect();
+      timer=setTimeout(dependencyFailed,10000);
+      status.dataset.state='loading';status.textContent='正在加载在线公式排版。';
+      const script=document.createElement('script');
+      script.dataset.reviewMathLoader='';
+      script.src=deferredURL;
+      script.onload=window.mathDependencyReady;script.onerror=dependencyFailed;
+      document.head.append(script);
+    }
+    return dependency;
+  }
+  function enqueue(){
+    if(!deferredURL||timer||engine||failed)return drain();
+    const nodes=document.querySelectorAll('.math-tex');
+    if(!nodes.length)return;
+    if(!preload||flushAll)return ensureEngine();
+    for(const node of nodes)preload.observe(node);
+  }
+  if(deferredURL){
+    status.dataset.state='ready';status.textContent='接近公式时自动加载排版。';
+    if(typeof IntersectionObserver!=='undefined'){
+      preload=new IntersectionObserver(entries=>{
+        if(entries.some(entry=>entry.isIntersecting))ensureEngine();
+      },{rootMargin:'1500px 0px'});
+    }
+    enqueue();
+  }else timer=setTimeout(dependencyFailed,10000);
   // All source nodes stay in the DOM. Search, selection and browser find remain available.
   const observer=new MutationObserver(records=>{
     let changed=false;
@@ -62,19 +135,32 @@
       if(node&&states.get(node)==='done'&&!node.querySelector('mjx-container,img')&&node.textContent!==node.dataset.reviewMathSource){states.delete(node);delete node.dataset.reviewMathSource;delete node.dataset.renderError;changed=true;}
       for(const added of record.addedNodes||[]){if(added.nodeType===1&&(added.matches('.math-tex')||added.querySelector('.math-tex')))changed=true;}
     }
-    if(changed&&!running)drain();
+    if(changed&&!running)enqueue();
   });
   observer.observe(document.body,{childList:true,subtree:true,characterData:true});
   async function complete(){
-    if(!engine&&!failed)await new Promise(resolve=>{const poll=()=>engine||failed?resolve():setTimeout(poll,25);poll();});
-    do {await drain();}while(pending().length);
+    if(deferredURL&&!timer&&!document.querySelector('.math-tex'))return {failed,errors,total:0};
+    await ensureEngine();
+    flushAll=true;clearTimeout(settleTimer);settleTimer=0;
+    if(viewport)viewport.disconnect();
+    do {await drain();}while(pending(true).length);
     if(document.querySelector('.math-tex:not([data-review-math-source]):not(:has(mjx-container))'))throw Error('公式排版未完成');
     return {failed,errors,total:document.querySelectorAll('.math-tex').length};
   }
-  window.reviewMath=Object.freeze({complete,enqueue:drain});
+  function prioritize(root){
+    if(flushAll||failed||(!lazy&&!deferredURL))return;
+    let changed=false;
+    const targets=root.matches('.math-tex')?[root]:root.querySelectorAll('.math-tex');
+    for(const node of targets){
+      if(states.has(node)||node.querySelector('mjx-container'))continue;
+      urgent.add(node);changed=true;
+    }
+    if(changed){ensureEngine();drain();}
+  }
+  window.reviewMath=Object.freeze({complete,enqueue,prioritize,ensureEngine});
   const originalPrint=window.print.bind(window);
   window.print=async()=>{await complete();originalPrint();};
   document.addEventListener('keydown',event=>{if((event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='p'){event.preventDefault();window.print().catch(e=>{status.textContent=e.message;});}},true);
-  window.addEventListener('beforeprint',()=>{if(running||(!engine&&!failed)||pending().length){status.textContent='公式排版尚未完成；未完成公式保留原文。';status.dataset.state='printing-source';const warning=document.createElement('p');warning.className='review-print-warning';warning.textContent=status.textContent;document.body.prepend(warning);}});
+  window.addEventListener('beforeprint',()=>{if(running||pending(true).length){status.textContent='公式排版尚未完成；未完成公式保留原文。';status.dataset.state='printing-source';const warning=document.createElement('p');warning.className='review-print-warning';warning.textContent=status.textContent;document.body.prepend(warning);}});
   window.addEventListener('afterprint',()=>document.querySelectorAll('.review-print-warning').forEach(node=>node.remove()));
-})();
+})(/* deferred MathJax URL */);
