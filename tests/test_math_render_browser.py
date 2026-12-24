@@ -8,6 +8,102 @@ def document(count=120):
     return '<body><script>window.print=()=>window.printed=document.querySelectorAll(".math-tex mjx-container").length</script><p id="math-status"></p>'+''.join(f'<span class="math-tex">x_{i}</span>' for i in range(count))+'<script>'+script+'</script></body>'
 
 
+def _copy_and_paste(page):
+    page.keyboard.press('ControlOrMeta+c')
+    page.evaluate('() => document.body.appendChild(document.createElement("textarea")).focus()')
+    page.keyboard.press('ControlOrMeta+v')
+    return page.evaluate('''() => {
+        const field = document.activeElement;
+        field.remove();
+        return field.value;
+    }''')
+
+
+def test_copy_rendered_report_formula_and_mixed_selection(chrome, tmp_path):
+    from latex_review import compare_projects, parse_project, resolve_sources, write_report
+
+    equation = '\\begin{equation}\n\\label{eq:sum}x_1+x_2=y\n\\end{equation}'
+    sentence = r'Start $x_1^2$ and \(\frac{1}{2}\) end.'
+    for side in ('old', 'new'):
+        root = tmp_path / side
+        root.mkdir()
+        (root / 'main.tex').write_text(
+            r'\documentclass{article}\newcommand{\vct}[1]{\mathbf{#1}}\begin{document}' + '\n'
+            + (sentence if side == 'new' else 'Before $z$.') + '\n\n'
+            + r'See \eqref{eq:sum} and $\vct{a} < b$.' + '\n' + equation + '\n' + r'\end{document}')
+    with resolve_sources(entry='main.tex', old_dir=tmp_path / 'old', new_dir=tmp_path / 'new') as pair:
+        old, new = parse_project(pair.old.expand()), parse_project(pair.new.expand())
+        report = write_report(old, new, compare_projects(old, new), tmp_path / 'report', single_file=True)
+
+    page = chrome.new_page()
+    page.route('**/tex-chtml.js', lambda route: route.fulfill(content_type='text/javascript', body="""
+        MathJax.startup.promise = Promise.resolve();
+        MathJax.tex2chtmlPromise = async () => {
+            const math = document.createElement('mjx-container');
+            math.innerHTML = '<mjx-math>glyphs</mjx-math><mjx-assistive-mml>duplicate</mjx-assistive-mml>';
+            return math;
+        };
+    """))
+    page.goto(report.single_html.as_uri())
+    page.evaluate('reviewMath.complete()')
+    panel = page.locator('.preview-side[data-side=new]')
+    paragraph = panel.locator('.node-paragraph > p').first
+    paragraph.locator('mjx-math').first.click()
+    assert _copy_and_paste(page) == '$x_1^2$'
+    paragraph.evaluate('p => getSelection().selectAllChildren(p)')
+    assert _copy_and_paste(page) == sentence
+    # A backwards selection from inside the rendered fraction into ordinary text.
+    paragraph.evaluate('''p => {
+        const sentence = p.querySelector('.review-sentence');
+        const end = sentence.querySelectorAll('mjx-math')[1].firstChild;
+        getSelection().setBaseAndExtent(end, 2, sentence.firstChild, 2);
+    }''')
+    assert _copy_and_paste(page) == r'art $x_1^2$ and \(\frac{1}{2}\)'
+    panel.locator('.macro-placeholder mjx-math').first.click()
+    assert _copy_and_paste(page) == r'$\vct{a} < b$'
+    panel.locator('.node-equation mjx-math').first.click()
+    assert _copy_and_paste(page) == equation
+    panel.locator('[data-ref-key="eq:sum"]').first.click()
+    page.locator('#reference-preview mjx-math').click()
+    assert _copy_and_paste(page) == equation
+    page.keyboard.press('Escape')
+    page.locator('#layout-mode').select_option('compare')
+    page.locator('.preview-side[data-side=old] .node-paragraph mjx-math').first.click()
+    assert _copy_and_paste(page) == '$z$'
+
+
+def test_copy_dynamic_and_offline_math_leaves_other_selections_native(chrome):
+    page = chrome.new_page()
+    page.set_content(document(0))
+    page.evaluate('''() => {
+        document.body.insertAdjacentHTML('beforeend',
+          '<main><p>Alpha <span class="math-tex" data-annotation-latex="$a$">a</span></p>' +
+          '<div hidden><span class="math-tex">hidden</span></div>' +
+          '<details><summary></summary><span class="math-tex">collapsed</span></details>' +
+          '<div class="change-anchor">review controls</div>' +
+          '<p>Beta <span class="math-tex" data-annotation-latex="$b$" data-fallback-src="data:,">b</span></p></main>' +
+          '<textarea></textarea><div contenteditable="true">editor</div>');
+    }''')
+    # The selected source can be replaced with an image before the user copies.
+    page.locator('[data-fallback-src]').click()
+    page.evaluate('mathDependencyFailed()')
+    page.evaluate('reviewMath.complete()')
+    assert page.locator('.math-tex img').count() == 1
+    assert _copy_and_paste(page) == '$b$'
+    page.locator('main').evaluate('main => getSelection().selectAllChildren(main)')
+    assert _copy_and_paste(page) == 'Alpha $a$\nBeta $b$'
+    assert page.evaluate('''() => {
+        const nativeCopy = target => target.dispatchEvent(new ClipboardEvent('copy', {
+            bubbles: true, cancelable: true, clipboardData: new DataTransfer()
+        }));
+        const p = document.querySelector('main p');
+        getSelection().selectAllChildren(p.firstChild);
+        if (!nativeCopy(p)) return false;
+        getSelection().selectAllChildren(p);
+        return nativeCopy(document.querySelector('textarea')) && nativeCopy(document.querySelector('[contenteditable]'));
+    }''')
+
+
 def test_batches_dynamic_source_translation_and_print(chrome):
     page=chrome.new_page()
     page.add_init_script('window.print=()=>window.printed=document.querySelectorAll(".math-tex mjx-container").length')

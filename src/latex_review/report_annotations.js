@@ -318,6 +318,7 @@
     for(const match of text.matchAll(pattern)) {
       source.append(document.createTextNode(text.slice(cursor,match.index)));
       const formula=el('span',match[0],'annotation-formula'); source.append(formula);
+      formula.dataset.copyLatex=match[0];
       const latex=match[1]??match[2]??match[3]??match[4],display=match[1]!=null||match[2]!=null;
       let rendering=false;
       const renderFormula=async()=>{
