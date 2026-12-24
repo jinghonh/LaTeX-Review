@@ -27,6 +27,8 @@
       '.live-translation-cell,.deletion-marker,.annotation-card,button,input,select,textarea').forEach(el => el.remove());
     copy.querySelectorAll('a,.annotation-mark,.change-trigger').forEach(el => el.replaceWith(...el.childNodes));
     for (const el of [copy, ...copy.querySelectorAll('*')]) {
+      // Keep the source for copying without creating a second annotation target.
+      if (el.matches('.math-tex[data-annotation-latex]')) el.dataset.copyLatex = el.dataset.annotationLatex;
       if (el.getAttribute('aria-controls') === popup.id) {
         el.removeAttribute('aria-controls');
         el.removeAttribute('role');

@@ -158,6 +158,76 @@
     if(changed){ensureEngine();drain();}
   }
   window.reviewMath=Object.freeze({complete,enqueue,prioritize,ensureEngine});
+
+  // MathJax draws glyphs with CSS. Even a complete visual selection can have
+  // no text, and the assistive MathML is not the author's LaTeX.
+  const formulaSelector='.math-tex,[data-copy-latex]';
+  const copySource=node=>node.dataset.annotationLatex??node.dataset.copyLatex??source(node);
+  document.addEventListener('click',event=>{
+    if(event.button!==0||event.shiftKey||event.ctrlKey||event.metaKey||event.altKey)return;
+    const formula=event.target.closest?.(formulaSelector);
+    if(!formula||event.target.closest('a,button')||formula.isContentEditable)return;
+    const selection=getSelection();
+    if(!selection.isCollapsed)return;
+    // Keep the range intact if typesetting replaces the children before Copy.
+    const range=document.createRange();
+    range.selectNode(formula);
+    selection.removeAllRanges();
+    selection.addRange(range);
+  },true);
+
+  function selectedLatex(range){
+    const root=range.commonAncestorContainer;
+    const formula=(root.nodeType===1?root:root.parentElement)?.closest(formulaSelector);
+    if(formula)return copySource(formula);
+    if(!root.querySelector?.(formulaSelector))return;
+
+    // Read only selected, visible content. Stop at each formula, including
+    // when a selection starts or ends inside one of its rendered glyphs.
+    let text='',separator='',hasMath=false;
+    function append(value){
+      if(!value)return;
+      text+=(text?separator:'')+value;
+      separator='';
+    }
+    function visit(node){
+      if(!range.intersectsNode(node))return;
+      if(node.nodeType===Node.TEXT_NODE){
+        append(node.data.slice(node===range.startContainer?range.startOffset:0,
+          node===range.endContainer?range.endOffset:undefined));
+        return;
+      }
+      if(node.nodeType!==Node.ELEMENT_NODE||node.matches('.change-anchor,.annotation-mark,.annotation-card,.translation-item-controls'))return;
+      const style=getComputedStyle(node);
+      if(style.display==='none'||style.visibility==='hidden'||style.userSelect==='none')return;
+      // Children of closed <details> can still have display:block and visibility:visible.
+      if(style.display!=='contents'&&node.checkVisibility?.()===false)return;
+      if(node.tagName==='BR'){separator='\n';return;}
+      const block=['block','list-item','table-row','flex','grid'].includes(style.display);
+      if(block)separator='\n';
+      if(node.matches(formulaSelector)){
+        append(copySource(node));
+        hasMath=true;
+      }else{
+        for(const child of node.childNodes)visit(child);
+      }
+      if(block)separator='\n';
+      else if(style.display==='table-cell')separator='\t';
+    }
+    for(const child of root.childNodes)visit(child);
+    return hasMath?text:undefined;
+  }
+  document.addEventListener('copy',event=>{
+    if(event.defaultPrevented||!event.clipboardData||event.target.isContentEditable||
+       event.target.closest?.('input,textarea,select'))return;
+    const selection=getSelection();
+    if(selection.rangeCount!==1||selection.isCollapsed)return;
+    const text=selectedLatex(selection.getRangeAt(0));
+    if(!text)return;
+    event.clipboardData.setData('text/plain',text);
+    event.preventDefault();
+  });
+
   const originalPrint=window.print.bind(window);
   window.print=async()=>{await complete();originalPrint();};
   document.addEventListener('keydown',event=>{if(!event.defaultPrevented&&!event.shiftKey&&!event.altKey&&(event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='p'){event.preventDefault();window.print().catch(e=>{status.textContent=e.message;});}},true);
