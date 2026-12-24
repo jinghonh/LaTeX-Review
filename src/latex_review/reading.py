@@ -52,7 +52,7 @@ def build_reading(new: ParsedProject, units: list[dict], *, old: ParsedProject |
     reader_data = {'nodes': nodes, 'live': True} if live else {'nodes': nodes, 'fingerprint': fingerprint}
     data = (_data('reader-data', reader_data)
             + _data('translation-units', [{k: v for k, v in unit.items() if k != 'sentences'} for unit in units])
-            + _data('translation-results', {}))
+            + _data('translation-results', {}) + _script('report_motion.js'))
     if live:
         scripts = (data + _script('report_annotations.js') + _script('annotation_delivery.js')
                    + _script('report_translation.js') + _script('report_sections.js')

@@ -14,7 +14,9 @@
   function jump(node) {
     if (!node) return;
     if(!node.querySelector('.review-node'))window.reviewMath?.prioritize?.(node);
+    const slide = window.reviewMotion?.beforeJump();
     node.scrollIntoView({block:'start'});
+    slide?.();
     node.setAttribute('tabindex', '-1'); node.focus({preventScroll:true});
   }
   function find() {
@@ -67,6 +69,7 @@
       matches[Math.min(saved.occurrence || 0, matches.length - 1)] ||
       (saved.index >= 0 ? sections[Math.min(saved.index, sections.length - 1)] : null);
     window.scrollTo(0, node ? window.scrollY + node.getBoundingClientRect().top - saved.offset : saved.scroll || 0);
+    window.reviewReadingPosition?.acceptPosition?.();
   }
   window.addEventListener('load', restore);
   window.addEventListener('review-math-ready', restore);

@@ -135,8 +135,15 @@
       const scroll = scroller(anchor.paper), view = viewport(anchor.paper, scroll);
       const rect = anchor.range?.startContainer.isConnected ? anchor.range.getBoundingClientRect() : anchor.element.getBoundingClientRect();
       const delta = rect.top - (view.top + anchor.ratio * (view.bottom - view.top));
-      if (scroll === window) window.scrollBy({top: delta, behavior: 'instant'});
-      else scroll.scrollTop += delta;
+      if (scroll === window) {
+        window.scrollBy({top: delta, behavior: 'instant'});
+        // Coming from comparison, the first scroll can pin the toolbar above
+        // the paper. Account for the newly visible part of the viewport.
+        if (anchor.scroll !== window) {
+          const insetChange = view.top - viewport(anchor.paper, scroll).top;
+          if (insetChange) window.scrollBy({top: insetChange * (1 - anchor.ratio), behavior: 'instant'});
+        }
+      } else scroll.scrollTop += delta;
       expectedScroll.set(scroll, scroll === window ? window.scrollY : scroll.scrollTop);
     }
     dimensions = signature();
@@ -148,12 +155,15 @@
     else if (++stableFrames < 2) settleFrame = requestAnimationFrame(settle);
     else { restoring = false; enableNativeAnchoring(true); }
   }
+  // A completed jump or an explicit reload position supersedes any anchor
+  // captured while the toolbar and reading columns were still changing size.
+  function acceptPosition() {
+    cancelAnimationFrame(settleFrame); settleFrame = 0; restoring = false;
+    enableNativeAnchoring(true); expectedScroll.clear(); remember();
+  }
   function layout() {
-    if (mode() !== readingMode) {
-      cancelAnimationFrame(settleFrame); settleFrame = 0; restoring = false;
-      enableNativeAnchoring(true); expectedScroll.clear(); remember();
-      return;
-    }
+    if (window.reviewMotion?.sliding) return;
+    if (mode() !== readingMode) return acceptPosition();
     if (signature() !== dimensions && anchors.length) restore();
     else if (!restoring && !anchors.length) remember();
   }
@@ -162,6 +172,7 @@
     frame = requestAnimationFrame(() => { frame = 0; layout(); });
   }
   function scroll(event) {
+    if (window.reviewMotion?.sliding) return;
     const target = event.currentTarget;
     const position = target === window ? window.scrollY : target.scrollTop;
     if (expectedScroll.has(target) && Math.abs(position - expectedScroll.get(target)) < 1) return;
@@ -175,11 +186,41 @@
       remember(dimensions);
     }
   }
-  window.reviewReadingPosition = Object.freeze({isResizing: () => mode() === readingMode && (restoring || signature() !== dimensions)});
+  // Capture before changing the paper widths or inserting translations. A mode
+  // switch can also move the same character to a different scrolling container.
+  function beforeModeChange() {
+    if (document.readyState === 'loading') return;
+    remember();
+    const visible = anchors.filter(a => a.scroll === window || a.scroll.scrollTop > 0);
+    return () => {
+      anchors = visible.filter(a => a.paper.getClientRects().length);
+      for (const anchor of anchors) {
+        if (!anchor.element.getClientRects().length) {
+          // Hiding a translation leaves its original paragraph in place.
+          anchor.element = anchor.element.closest('.review-node') || anchor.element;
+          anchor.range = null;
+        }
+      }
+      if (anchors.length) restore();
+      else remember();
+    };
+  }
+  window.reviewReadingPosition = Object.freeze({
+    beforeModeChange, acceptPosition,
+    isResizing: () => mode() === readingMode && (restoring || signature() !== dimensions),
+  });
   papers.forEach(paper => paper.addEventListener('scroll', scroll, {passive: true}));
   main.addEventListener('scroll', scroll, {passive: true});
   window.addEventListener('scroll', scroll, {passive: true});
-  window.addEventListener('resize', schedule, {passive: true});
+  window.addEventListener('resize', event => {
+    // A rapid resize can return to the initial width within one frame. Chrome
+    // still adjusts scrollTop for the intermediate reflow. Restore before the
+    // resulting scroll event can replace the saved character.
+    if (event.isTrusted && anchors.length && !restoring && !window.reviewMotion?.sliding &&
+        mode() === readingMode && signature() === dimensions) restore();
+    else schedule();
+  }, {passive: true});
+  document.addEventListener('review-jump-end', acceptPosition);
   if (typeof ResizeObserver !== 'undefined') {
     const observer = new ResizeObserver(schedule);
     papers.forEach(paper => observer.observe(paper));

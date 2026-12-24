@@ -312,9 +312,25 @@
       card.scrollIntoView({block: 'center', behavior: 'auto'});
       button.focus({preventScroll: true});
     }
+    const slide = origin !== 'mode' ? window.reviewMotion?.beforeJump() : null;
+    const detail = inlineChanges.get(card);
+    let fold;
+    if (readingView() && detail && ['card', 'inline', 'sentence', 'translation', 'step'].includes(origin)) {
+      if (!detail.open) {
+        fold = window.reviewMotion?.beforeFold(detail, panels.new.querySelector('.inline-change[open]'));
+      } else if (button.classList.contains('detail-jump')) {
+        // Clicking a sentence in the current card only reveals its specific edits.
+        const edits = detail.querySelector('.inline-specific-changes:not([open])');
+        if (edits) fold = window.reviewMotion?.beforeFold(edits);
+      }
+    } else window.reviewMotion?.stop('fold');
     jump(button, origin !== 'inline');
     if (origin === 'card' || origin === 'translation' || origin === 'page')
       afterDirectoryNavigation();
+    slide?.();
+    // Start the fold only after measuring the scroll destination in the final layout.
+    if (fold) { fold(); arrangeInlineChanges(); }
+    if (origin !== 'mode') window.reviewMotion?.change();
   }
   const pages = document.querySelector('.rendered-pages');
   if (pages) pages.addEventListener('click', event => {
@@ -539,6 +555,7 @@
     function directory(open) {
       if (open) window.reviewSections?.close();
       document.body.classList.toggle('directory-open', open);
+      document.getElementById('changes-side').inert = !open;
       directoryButton.setAttribute('aria-expanded', String(open));
       arrangeInlineChanges();
     }
@@ -559,12 +576,20 @@
       }
     });
     layout.addEventListener('change', () => {
+      const changed = document.body.classList.contains('reading-view') !== readingView();
+      const restore = changed && selected < 0 ? window.reviewReadingPosition?.beforeModeChange?.() : null;
+      if (changed) {
+        window.reviewMotion?.stop('change');
+        window.reviewMotion?.stop('fold');
+      }
       document.body.classList.toggle('compare-view', !readingView());
       document.body.classList.toggle('reading-view', readingView());
       scrolling.updateLayout();
       updateTriggerState();
       arrangeInlineChanges();
       if (selected >= 0) navigate(cards[selected].querySelector('.change-jump'), 'mode');
+      else restore?.();
+      if (changed) window.reviewMotion?.mode(layout.value);
     });
     // Snapshot nodes before inserting details so excerpts never become navigation anchors.
     const tails = new Map();
@@ -827,21 +852,33 @@
       if (pages) detail.append(pages.cloneNode(true));
       const close = document.createElement('button'); close.type = 'button';
       close.className = 'inline-close'; close.textContent = '收起对照 ↑';
-      close.addEventListener('click', () => {
-        detail.open = false; updateTriggerState(); arrangeInlineChanges(); summary.focus({preventScroll: true});
-      });
+      function collapse() {
+        const fold = window.reviewMotion?.beforeFold(detail);
+        detail.open = false;
+        fold?.();
+        updateTriggerState(); arrangeInlineChanges(); summary.focus({preventScroll: true});
+      }
+      close.addEventListener('click', collapse);
       detail.append(close);
       summary.addEventListener('click', event => {
         event.preventDefault();
-        if (detail.open) {
-          detail.open = false; updateTriggerState(); arrangeInlineChanges();
-        } else navigate(button, 'inline');
+        if (detail.open) collapse();
+        else navigate(button, 'inline');
       });
       detail.addEventListener('toggle', () => {
         if (detail.open) { updateSelection(card); openInlineChange(card); }
         updateTriggerState(); arrangeInlineChanges();
       });
       detail.addEventListener('click', event => {
+        const nested = event.target.closest('summary')?.parentElement;
+        if (nested && nested !== detail && !event.defaultPrevented) {
+          const fold = window.reviewMotion?.beforeFold(nested);
+          if (!fold) return;
+          event.preventDefault();
+          nested.open = !nested.open;
+          fold();
+          return;
+        }
         const jumpButton = event.target.closest('.detail-jump');
         if (jumpButton) navigate(jumpButton, 'inline');
       });
@@ -920,7 +957,11 @@
     });
     // Keep notes beside their source; expanded or adjacent notes move down without overlapping.
     arrangeInlineChanges = () => {
-      const availableWidth = innerWidth - ((document.body.classList.contains('directory-open') || document.body.classList.contains('sections-open')) ? 340 : 0);
+      // Below 1100px the directory overlays the paper. Closing it must not
+      // move the destination between inline and margin layouts mid-jump.
+      const docked = window.matchMedia('(min-width:1100px)').matches &&
+        document.body.matches('.directory-open, .sections-open');
+      const availableWidth = innerWidth - (docked ? 340 : 0);
       const marginNotes = readingView() && availableWidth >= 800;
       document.body.classList.toggle('margin-notes', marginNotes);
       const main = document.querySelector('main');
@@ -936,17 +977,19 @@
       window.reviewAnnotationMargin?.arrange();
       const notes = visibleCards().map(card => {
         const detail=inlineChanges.get(card), anchor=inlineAnchors.get(card);
-        return {detail,anchor,top:anchor.target.getBoundingClientRect().top};
+        return {detail,anchor,top:anchor.target.getBoundingClientRect().top,position:anchor.slot.getBoundingClientRect()};
       }).filter(note=>note.anchor.slot.getClientRects().length);
       (window.reviewAnnotationMargin?.entries()||[]).forEach(({card,root})=>notes.push({detail:card,top:root?.getBoundingClientRect().top||paper.top}));
-      notes.sort((a,b)=>a.top-b.top).forEach(({detail,anchor,top:sourceTop})=>{
+      // Read all sizes before moving any card, including during a fold.
+      const mainTop = main.getBoundingClientRect().top;
+      for (const note of notes) note.height = note.detail.getBoundingClientRect().height;
+      notes.sort((a,b)=>a.top-b.top).forEach(({detail,anchor,top:sourceTop,position,height})=>{
         const top=Math.max(sourceTop,bottom+12);
         if(anchor){
-          const position=anchor.slot.getBoundingClientRect();
           detail.style.setProperty('--change-left',(paper.right+24-position.left)+'px');
           detail.style.setProperty('--change-top',(top-position.top)+'px');
-        }else{detail.style.position='absolute';detail.style.top=(top-main.getBoundingClientRect().top)+'px';}
-        bottom=top+detail.getBoundingClientRect().height;
+        }else{detail.style.position='absolute';detail.style.top=(top-mainTop)+'px';}
+        bottom=top+height;
       });
       main.style.setProperty('--margin-overflow', Math.max(0, bottom - paper.bottom) + 'px');
     };
@@ -960,7 +1003,12 @@
     document.addEventListener('annotation-layout', scheduleInlineLayout);
     panels.new.addEventListener('load', scheduleInlineLayout, true);
     if (typeof ResizeObserver !== 'undefined') {
-      const observer = new ResizeObserver(scheduleInlineLayout);
+      const observer = new ResizeObserver(entries => {
+        // Position neighbours in the same frame as each height change.
+        if (document.body.classList.contains('margin-notes') && entries.some(entry => entry.target !== panels.new))
+          arrangeInlineChanges();
+        else scheduleInlineLayout();
+      });
       observer.observe(panels.new);
       inlineChanges.forEach(detail => observer.observe(detail));
     }

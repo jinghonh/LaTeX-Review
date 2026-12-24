@@ -552,6 +552,7 @@ def test_browser_translation_inline_controls_highlights_and_static_export(provid
             translated.click()
             assert 'sentence-pinned' in original.get_attribute('class')
             new_block.locator('.translated-sentence.sentence-changed').click()
+            page.wait_for_function('!reviewMotion.sliding')
             assert 'sentence-pinned' not in original.get_attribute('class')
             assert 'is-highlighted' in page.locator('#' + new_unit['id'] + '-sentence-2').get_attribute('class')
             for number in (1, 3):
@@ -566,7 +567,7 @@ def test_browser_translation_inline_controls_highlights_and_static_export(provid
             assert new_block.is_hidden()
             assert page.locator('.inline-change[open] .inline-translation .translation-block').first.is_visible()
             page.locator('.inline-change[open] .inline-translation > summary').click()
-            assert page.locator('.inline-change[open] .inline-translation .translation-block').first.is_hidden()
+            page.locator('.inline-change[open] .inline-translation .translation-block').first.wait_for(state='hidden')
             page.locator("#translation-mode").select_option("bilingual")
             with page.expect_download() as pending:
                 page.locator("#translation-export").click()

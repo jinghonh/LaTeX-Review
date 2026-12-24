@@ -166,7 +166,12 @@
       const button = document.createElement('button'); button.type = 'button';
       button.textContent = (item.side === 'old' ? '修改前' : '修改后') + ' · ' + sections.get(item.sectionKey) +
         (originalMatch ? '' : ' · 中文译文') + '：' + snippet;
-      button.addEventListener('click', () => { navigation.node(item.side, item.id, !originalMatch); persist(); });
+      button.addEventListener('click', () => {
+        const slide = window.reviewMotion?.beforeJump();
+        navigation.node(item.side, item.id, !originalMatch);
+        slide?.();
+        persist();
+      });
       const li = document.createElement('li'); li.append(button); results.append(li);
     });
     searchStatus.textContent = matches.length ? '找到 ' + matches.length + ' 处内容。' : '没有匹配内容。';
@@ -214,6 +219,7 @@
     if (Number.isFinite(ui.compareScrollTop) && ui.compareScrollTop >= 0)
       document.querySelector('main').scrollTop = ui.compareScrollTop;
     if (ui.panels) navigation.holdPosition?.();
+    if (ui.panels || Number.isFinite(ui.scrollY)) window.reviewReadingPosition?.acceptPosition?.();
     restoring = false;
   }
   if (document.readyState === 'complete') requestAnimationFrame(restorePosition);

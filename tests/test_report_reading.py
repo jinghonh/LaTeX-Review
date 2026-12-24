@@ -137,6 +137,7 @@ def test_reading_inline_navigation_and_filters(reading_report, browser_page):
 
     page.set_viewport_size({'width': 1600, 'height': 1000})
     page.locator('#toggle-changes').click()
+    page.wait_for_function("getComputedStyle(document.getElementById('changes-side')).transform === 'none'")
     assert page.locator('#changes-side').bounding_box()['x'] == 0
     page.locator('#kind-filter').select_option('removed')
     removed = page.locator('.change-card:visible')
@@ -191,8 +192,8 @@ def test_single_file_narrow_layout_and_math_failure(reading_report, browser_page
     page.locator('#toggle-changes').click()
     assert page.locator('#changes-side').is_visible()
     page.keyboard.press('Escape')
-    assert page.locator('#changes-side').is_hidden()
     assert page.locator('#toggle-changes').get_attribute('aria-expanded') == 'false'
+    page.locator('#changes-side').wait_for(state='hidden')
     assert page.locator('#math-status').get_attribute('data-state') == 'failed'
 
 
@@ -258,6 +259,7 @@ def test_short_report_keeps_scroll_during_margin_note_layout(sentence_report, br
     page.wait_for_function('!window.reviewReadingPosition.isResizing()')
     positions = page.evaluate("""async () => {
         document.querySelector('.change-trigger').click();
+        while (reviewMotion.sliding) await new Promise(requestAnimationFrame);
         const positions = [scrollY];
         // ResizeObserver schedules the margin layout on the following frame.
         for (let frame = 0; frame < 4; frame++) {
@@ -316,6 +318,7 @@ def test_underlined_sentence_opens_matching_margin_comparison(sentence_report, b
     detail_id = first.get_attribute('aria-controls')
     detail = page.locator('#' + detail_id)
     first.click()
+    page.wait_for_function('!reviewMotion.sliding')
     assert detail.get_attribute('open') is not None
     assert detail.get_attribute('aria-current') == 'true'
     assert first.get_attribute('aria-expanded') == 'true'
@@ -344,7 +347,7 @@ def test_underlined_sentence_opens_matching_margin_comparison(sentence_report, b
     after = detail.locator('.new-excerpt').bounding_box()
     assert before['x'] + before['width'] < after['x']
     detail.locator('.inline-full-context > summary').click()
-    assert detail.locator('.old-excerpt').is_hidden()
+    detail.locator('.old-excerpt').wait_for(state='hidden')
     assert_margin_notes_do_not_overlap(page)
 
     page.locator('#layout-mode').select_option('compare')

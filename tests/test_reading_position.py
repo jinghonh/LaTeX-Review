@@ -151,6 +151,12 @@ def test_window_and_sidebar_resize_preserve_character(long_preview, browser_page
         page.locator('#close-sections').click()
         page.wait_for_timeout(150)
         assert_position_preserved(page, mode, 'new', 'close sections')
+    if mode == 'report':
+        for layout in ('compare', 'reading'):
+            assert page.evaluate(SAVE, 'new')
+            page.locator('#layout-mode').select_option(layout)
+            page.wait_for_function('!reviewReadingPosition.isResizing()')
+            assert_position_preserved(page, mode, 'new', ('layout', layout))
     assert not errors
 
 
