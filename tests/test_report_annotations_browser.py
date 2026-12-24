@@ -247,7 +247,8 @@ def test_annotation_panel_progressive_disclosure(annotated_page):
     assert not p.locator('.annotation-composer-settings').evaluate('(e)=>e.open')
     p.locator('.annotation-editor > textarea').fill('Draft survives closing')
     p.locator('.annotation-panel-heading').get_by_text('关闭',exact=True).click()
-    assert p.locator('.annotation-editor > textarea').is_hidden()
+    assert not p.locator('#annotation-overview').evaluate('e=>e.open')
+    p.locator('.annotation-editor > textarea').wait_for(state='hidden')
     p.locator('.annotation-overview > summary').click()
     assert p.locator('.annotation-editor > textarea').input_value()=='Draft survives closing'
     p.wait_for_function('document.body.classList.contains("annotation-panel-open")')

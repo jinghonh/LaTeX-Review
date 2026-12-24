@@ -42,6 +42,7 @@ def command(page, query):
 
 
 def mark(page, title, note=""):
+    page.wait_for_function("!reviewMotion.sliding")
     page.keyboard.press("Alt+b")
     page.locator("#bookmark-name").fill(title)
     page.locator("#bookmark-note").fill(note)
@@ -127,7 +128,7 @@ def test_history_restores_filters_scroll_and_truncates_future(reading_report, br
     p.locator("#toggle-changes").click()
     p.locator("#category-filter").select_option("equation")
     p.locator("#next-change").click()
-    p.wait_for_timeout(180)
+    p.wait_for_function("!reviewMotion.sliding && !document.getAnimations().some(a => a.id === 'fold')")
     before = p.evaluate("[reviewNavigation.selected(), scrollY]")
     command(p, "仅显示表格")
     expect(p.locator("#category-filter")).to_have_value("table")

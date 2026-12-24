@@ -365,7 +365,9 @@
             document.getElementById(issue.id);
           if (!node) { note.textContent = '当前视图无法定位此句。'; return; }
           dialog.close();
+          const slide = window.reviewMotion?.beforeJump();
           node.scrollIntoView({block: 'center'});
+          slide?.();
         };
         const text = document.createElement('p');
         text.textContent = issue.original + '\n' + issue.translation;
@@ -686,7 +688,13 @@
   cancel.addEventListener('click', async () => {
     try { accept(await api('cancel', {})); await poll(); } catch (error) { showStatus(error.message); }
   });
-  mode.addEventListener('change', applyResults);
+  mode.addEventListener('change', () => {
+    const changed = document.body.classList.contains('bilingual-view') !== (mode.value === 'bilingual');
+    const restore = changed && !live ? window.reviewReadingPosition?.beforeModeChange?.() : null;
+    applyResults();
+    restore?.();
+    if (changed) window.reviewMotion?.mode(mode.value);
+  });
   exportButton.addEventListener('click', async () => {
     if (!localService) { showStatus('请通过本机服务导出含图片等阅读资源的译文报告。'); return; }
     try {

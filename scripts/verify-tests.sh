@@ -15,6 +15,7 @@ case "${1:-full}" in
       tests/test_report_annotations_browser.py \
       tests/test_math_render_browser.py \
       tests/test_report_reading.py \
+      tests/test_report_motion.py \
       tests/test_reader_tools.py \
       tests/test_report_sections.py \
       tests/test_reading_features.py \

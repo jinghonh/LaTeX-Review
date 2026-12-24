@@ -101,6 +101,7 @@
   }
 
   function close() {
+    window.reviewMotion?.stop('reference');
     clearTimeout(openTimer);
     clearTimeout(closeTimer);
     active?.setAttribute('aria-expanded', 'false');
@@ -154,6 +155,7 @@
       popup.scrollTop = 0;
       placement = null;
       visibility.observe(link);
+      window.reviewMotion?.reference(popup);
     }
     pinned = pin;
     position();
@@ -228,14 +230,16 @@
   jump.addEventListener('click', () => {
     const destination = target;
     close();
+    const slide = window.reviewMotion?.beforeJump();
     const node = destination.closest('.review-node');
     if (window.reviewNavigation && node) {
       window.reviewNavigation.node(node.dataset.side, node.dataset.nodeId, false, true);
-      if (destination === node) return;
+      if (destination === node) return slide?.();
     }
     for (let el = destination.parentElement; el; el = el.parentElement)
       if (el.tagName === 'DETAILS') el.open = true;
     destination.scrollIntoView({block:'center'});
+    slide?.();
     destination.tabIndex = -1;
     destination.focus({preventScroll:true});
   });

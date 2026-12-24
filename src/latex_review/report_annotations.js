@@ -71,7 +71,12 @@
   const heading=el('div',null,'annotation-panel-heading');
   heading.append(el('h2','批注'),button('关闭',()=>{remember();panel.open=false;}));panel.append(heading);
   const all=button('全部批注',()=>{scope=null;render();});panel.append(all);
-  panel.addEventListener('toggle',()=>{if(!panel.open)active=null;paintActive();document.body.classList.toggle('annotation-panel-open',panel.open);document.dispatchEvent(new CustomEvent('annotation-layout'));});
+  panel.addEventListener('toggle',()=>{
+    if(!panel.open){active=null;window.reviewMotion?.stop('annotation');}
+    paintActive();
+    document.body.classList.toggle('annotation-panel-open',panel.open);
+    document.dispatchEvent(new CustomEvent('annotation-layout'));
+  });
   document.addEventListener('keydown',e=>{if(e.key==='Escape'&&panel.open&&!e.target.closest('dialog')){remember();panel.open=false;}});
   const status=el('p','正在读取批注。'); status.id='annotation-status'; status.setAttribute('role','status'); panel.append(status);
   const filters=el('div',null,'annotation-filters');
@@ -408,11 +413,17 @@
   }
   function focus(t) {
     remember();active=t.id;panel.open=true;render(new Set([t.id]));
+    document.body.classList.add('annotation-panel-open');
+    const slide=window.reviewMotion?.beforeJump();
     const a=t.association.status==='needs_relocation'?t.association.container:t.association.anchor;
     if(a){const root=rootFor(a);(a.scope==='table'?root?.closest('table')||root:root)?.scrollIntoView({block:'center'});}
     else status.textContent='待重新定位。请选择当前正文进行手动关联。';
-    document.querySelector(`[data-annotation-thread="${CSS.escape(t.id)}"]`)?.scrollIntoView({block:'nearest'});
+    const card=renderedCards.get(t.id);
+    card?.scrollIntoView({block:'nearest'});
+    slide?.();
     paintActive();
+    const anchor=t.association.status==='needs_relocation'?null:t.association.anchor;
+    window.reviewMotion?.annotation(card,anchor&&rootFor(anchor),anchor?.kind);
   }
   const pendingMath=new Map();
   window.addEventListener('review-math-ready',()=>{

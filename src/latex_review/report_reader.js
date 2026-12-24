@@ -282,7 +282,12 @@
   const search = window.reviewSearch.connect({
     input:searchInput, section:sectionFilter, panel:document.getElementById('reader-tools'),
     results, status:searchStatus, save:persist, savedScope:ui.searchScope,
-    visit(item) { navigation.node(item.side, item.id, item.translated); persist(); }
+    visit(item) {
+      const slide = window.reviewMotion?.beforeJump();
+      navigation.node(item.side, item.id, item.translated);
+      slide?.();
+      persist();
+    }
   });
   document.addEventListener('review-translations-updated', search);
 
@@ -385,6 +390,7 @@
       if (target?.classList.contains('review-node')) navigation.node('new', target.dataset.nodeId);
     }
     if (ui.panels) navigation.holdPosition?.();
+    if (ui.panels || Number.isFinite(ui.scrollY)) window.reviewReadingPosition?.acceptPosition?.();
     restoring = false;
     window.reviewPlaces?.start();
     if (rounds && persist()) {

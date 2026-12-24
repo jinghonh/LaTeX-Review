@@ -312,7 +312,7 @@
     for(const [id,value] of [['annotation-content',api.getContent()],['annotation-backup',b]]){
       let tag=clone.querySelector('#'+id);if(!tag){tag=document.createElement('script');tag.type='application/json';tag.id=id;clone.querySelector('head').append(tag);}tag.textContent=JSON.stringify(value).replace(/</g,'\\u003c');
     }
-    clone.querySelector('body').classList.remove('annotation-panel-open');
+    clone.querySelector('body').classList.remove('annotation-panel-open','motion-ready');
     const assets=readJSON('annotation-assets')||{};
     if(!local){
       const names=new Set();

@@ -103,7 +103,7 @@ def test_live_navigation_and_refresh_preserve_reading_state(tmp_path):
                     # load does not drain ResizeObserver/requestAnimationFrame restoration.
                     page.wait_for_load_state('load')
                     page.evaluate('() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))')
-                    page.wait_for_function('() => !window.reviewReadingPosition?.isResizing()')
+                    page.wait_for_function('() => !window.reviewMotion?.sliding && !window.reviewReadingPosition?.isResizing()')
 
                 def assert_restored(index, revision):
                     state = {'revision': revision, 'before': reading_state(index)}
@@ -127,6 +127,10 @@ def test_live_navigation_and_refresh_preserve_reading_state(tmp_path):
                     for sections, annotations in ((True, False), (False, True), (True, True), (False, False)):
                         if page.locator('#sections-side').is_visible() != sections:
                             page.locator('#toggle-sections' if sections else '#close-sections').click()
+                            page.wait_for_function('''open => {
+                                const style = getComputedStyle(document.getElementById('sections-side'));
+                                return open ? style.transform === 'none' : style.display === 'none';
+                            }''', arg=sections)
                         page.locator('.annotation-overview').evaluate('(node, open) => node.open = open', annotations)
                         page.wait_for_function('(open) => document.body.classList.contains("annotation-panel-open") === open', arg=annotations)
                         gaps = page.evaluate('''() => {
@@ -172,9 +176,10 @@ def test_live_navigation_and_refresh_preserve_reading_state(tmp_path):
                     page.set_viewport_size({'width': width, 'height': 900})
                     wait_for_reading_layout()
                     page.evaluate('window.scrollTo(0,0)')
-                    if not page.locator('#sections-side').is_visible():
+                    if page.locator('#toggle-sections').get_attribute('aria-expanded') != 'true':
                         page.locator('#toggle-sections').click()
                     page.get_by_role('button', name='3 Replacement', exact=True).click()
+                    page.wait_for_function('!reviewMotion.sliding')
                     assert page.evaluate('scrollY') > 0
                     assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
                 page.locator('.live-controls a[href="#live-diagnostics"]').click()
@@ -252,6 +257,7 @@ def test_live_section_tree_restores_expansion(tmp_path):
         page.evaluate('() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))')
         page.wait_for_function('() => !window.reviewReadingPosition?.isResizing()')
         page.get_by_role('button', name='1.1 Second', exact=True).click()
+        page.wait_for_function('!reviewMotion.sliding')
         page.evaluate('() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))')
         api.expect(page.locator('#sections-side')).to_be_hidden()
         api.expect(page.get_by_role('button', name='1.1 Second', exact=True, include_hidden=True)).to_have_attribute('aria-current', 'location')

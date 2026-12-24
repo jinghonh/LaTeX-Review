@@ -22,6 +22,7 @@ def test_live_section_click_keeps_clicked_heading_active(tmp_path, browser_page)
     page.evaluate("document.getElementById('translation-status').hidden = true")
     button = page.get_by_role('button', name='2 Second', exact=True)
     button.click()
+    page.wait_for_function('!reviewMotion.sliding')
     # Let the scroll handler run after the click's immediate highlight.
     page.evaluate('() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))')
     expect(button).to_have_attribute('aria-current', 'location')
@@ -79,6 +80,7 @@ def test_sections_hierarchy_deleted_and_mobile(tmp_path, browser_page):
     expect(page.locator('#layout-mode')).to_have_value('compare')
     expect(page.locator('.search-target')).to_be_visible()
     page.get_by_role('button', name='Last', exact=False).click()
+    page.wait_for_function('!reviewMotion.sliding')
     for side in ('old', 'new'):
         panel = page.locator(f'.preview-side[data-side="{side}"]')
         heading = panel.locator('h2').filter(has_text='Last').first
@@ -88,6 +90,7 @@ def test_sections_hierarchy_deleted_and_mobile(tmp_path, browser_page):
     page.wait_for_function('() => !window.reviewReadingPosition?.isResizing()')
     last = page.get_by_role('button', name='Last', exact=False)
     last.click()
+    page.wait_for_function('!reviewMotion.sliding')
     page.evaluate('() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))')
     expect(last).to_have_attribute('aria-current', 'location')
     heading = page.locator('.preview-side[data-side="new"] h2').filter(has_text='Last').first
@@ -110,6 +113,7 @@ def test_sections_hierarchy_deleted_and_mobile(tmp_path, browser_page):
     page.locator('#toggle-sections').click()
     expect(page.locator('#sections-side')).to_be_visible()
     page.get_by_role('button', name='First', exact=False).click()
+    page.wait_for_function('!reviewMotion.sliding')
     page.evaluate('() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))')
     expect(page.locator('#sections-side')).to_be_hidden()
     expect(page.get_by_role('button', name='First', exact=False, include_hidden=True)).to_have_attribute('aria-current', 'location')

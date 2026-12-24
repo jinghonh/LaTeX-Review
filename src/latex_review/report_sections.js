@@ -57,6 +57,7 @@
     if (value) window.reviewWorkspace?.close();
     if (value && document.body.classList.contains('directory-open')) document.getElementById('close-changes').click();
     panel.hidden = !value;
+    panel.inert = !value;
     document.body.classList.toggle('sections-open', value);
     toggle.setAttribute('aria-expanded', String(value));
     window.dispatchEvent(new Event('resize'));
@@ -75,6 +76,7 @@
       button.append(name);
       if (!data.live) button.append(count); entry.button = button; entry.count = count;
       button.addEventListener('click', () => {
+        const slide = window.reviewMotion?.beforeJump();
         explicitJump = entry;
         if (window.reviewNavigation) window.reviewNavigation.chapter(entry.node.side, entry.node.id, entry.old?.id);
         else {
@@ -84,6 +86,7 @@
           target.tabIndex = -1; target.focus({preventScroll: true});
         }
         if (window.matchMedia('(max-width:1099px)').matches) open(false);
+        slide?.();
         highlight(entry); changed();
       });
       if (entry.children.length) {
@@ -153,6 +156,7 @@
     scheduled = true;
     requestAnimationFrame(() => {
       scheduled = false;
+      if (window.reviewMotion?.sliding) return;
       const compare = document.getElementById('layout-mode')?.value === 'compare';
       const side = document.querySelector('.preview-side[data-side="new"]');
       const scroller = document.body.classList.contains('sync-scroll-view') ? document.querySelector('main') : side;
@@ -199,6 +203,7 @@
     });
   }
   window.addEventListener('scroll', track, {passive: true});
+  document.addEventListener('review-jump-end', track);
   document.querySelector('main').addEventListener('scroll', track, {passive: true});
   document.querySelectorAll('.preview-side').forEach(side => side.addEventListener('scroll', track, {passive: true}));
   toggle.addEventListener('click', () => open(panel.hidden));

@@ -2,6 +2,8 @@
   --paper:#fffefa;
   --added:#e6f6eb;
   --removed:#feebec;
+  --change-new:#eff8f1;
+  --change-old:#fff3f3;
   --added-ink:#14663f;
   --removed-ink:#ae2731;
   --text:"Iowan Old Style","Palatino Linotype","Songti SC",Georgia,serif;
@@ -32,6 +34,8 @@ button {
   border:1px solid transparent;
   padding:.45rem .65rem;
   border-radius:6px;
+  /* Cancel in-flight hover colors when reduced motion or print takes over. */
+  transition:none;
 }
 
 button:hover {
@@ -267,20 +271,25 @@ main {
   -webkit-box-decoration-break:clone;
 }
 
-.reading-view .change-trigger:hover,
-.reading-view .change-trigger.is-active-change {
+.reading-view .change-trigger:hover {
   background:var(--added);
   border-bottom:2px solid var(--accent);
 }
-
-.preview-side .is-highlighted,
-.preview-side[data-side="new"] .is-highlighted {
-  outline:0;
-  background:var(--added);
+.reading-view .change-trigger.is-active-change {
+  background:var(--change-new);
+  border-bottom:1px solid #699b80;
 }
 
-.preview-side[data-side="old"] .is-highlighted {
-  background:var(--removed);
+.preview-side { --change-tint:var(--change-new); }
+.preview-side[data-side="old"],.old-excerpt { --change-tint:var(--change-old); }
+.preview-side .is-highlighted { outline:0; background:var(--change-tint); }
+
+/* A chapter node includes all of its descendants. Only tint its own heading. */
+.preview-side .is-highlighted:has(> :is(h1,h2,h3,h4,h5,h6)) {
+  background:transparent;
+}
+.preview-side .is-highlighted > :is(h1,h2,h3,h4,h5,h6) {
+  background:var(--change-tint);
 }
 
 .review-sentence {
@@ -288,9 +297,9 @@ main {
 }
 
 .is-cell-highlighted {
-  outline:2px solid var(--accent);
-  outline-offset:-2px;
-  background:var(--added);
+  outline:1px solid var(--accent-line);
+  outline-offset:-1px;
+  background:var(--change-tint);
 }
 
 .changes-side {
@@ -365,7 +374,7 @@ main {
 .change-card[aria-current="true"] {
   border-left:3px solid var(--accent);
   padding-left:12px;
-  background:var(--added);
+  background:var(--change-new);
 }
 
 .change-jump,.detail-jump {
@@ -453,7 +462,7 @@ main {
 }
 
 .deletion-marker.is-active-change {
-  background:var(--removed);
+  background:var(--change-old);
 }
 
 .inline-change>summary {
@@ -514,10 +523,8 @@ main {
   border-color:var(--accent);
 }
 
-.inline-change[open]>summary {
-  border-bottom:1px solid var(--line);
-  padding-bottom:12px;
-  margin-bottom:18px;
+.inline-change>summary+* {
+  margin-top:12px;
 }
 
 .inline-heading {
@@ -773,9 +780,17 @@ main {
 }
 
 .margin-notes .inline-change>summary {
+  position:relative;
   grid-template-columns:12px auto minmax(0,1fr) auto;
   gap:6px 8px;
   padding:0;
+}
+
+/* Include the padding in the clickable header of a margin note. */
+.margin-notes .inline-change>summary::after {
+  content:"";
+  position:absolute;
+  inset:-12px -14px;
 }
 
 .margin-notes .inline-change>summary .change-label {
@@ -784,11 +799,6 @@ main {
 
 .margin-notes .inline-change[open] {
   background:var(--surface);
-}
-
-.margin-notes .inline-change[open]>summary {
-  padding-bottom:12px;
-  margin-bottom:12px;
 }
 
 .margin-notes .inline-change .old-excerpt,
@@ -1119,9 +1129,6 @@ main {
   display:block;
 }
 
-.preview-side .old-excerpt .is-highlighted {
-  background:var(--removed);
-}
 /* 翻译是段落内的阅读辅助；中文沿用英文的变更范围。 */
 .translation-controls { min-width:0; }
 #translation-status { flex-basis:100%; font-size:12px; color:var(--muted); overflow-wrap:anywhere; }
@@ -1248,10 +1255,10 @@ main {
 .live-view .review-node:focus { outline:2px solid var(--accent); outline-offset:3px; }
 
 /* Annotations */
-.annotation-overview { position:fixed; right:20px; bottom:20px; z-index:90; font-family:var(--ui); }
+.annotation-overview { --panel-gap:16px; --panel-width:360px; position:fixed; right:20px; bottom:20px; z-index:90; font-family:var(--ui); }
 .annotation-overview > summary { list-style:none; }
 .annotation-overview > summary::-webkit-details-marker { display:none; }
-.annotation-overview[open] { top:16px; bottom:16px; right:16px; width:360px; box-sizing:border-box; padding:20px; overflow:auto; background:var(--surface); border:1px solid var(--line); border-radius:8px; box-shadow:var(--shadow); }
+.annotation-overview[open] { inset:var(--panel-gap) var(--panel-gap) var(--panel-gap) auto; width:var(--panel-width); box-sizing:border-box; display:flex; flex-direction:column; padding:14px; overflow:hidden; background:var(--surface); border:1px solid var(--line); border-radius:8px; box-shadow:var(--shadow); }
 .annotation-overview[open] > summary { display:none; }
 .annotation-panel-heading { display:flex; align-items:center; justify-content:space-between; margin-bottom:12px; }
 .annotation-panel-heading h2 { margin:0; font-size:18px; }
@@ -1297,11 +1304,10 @@ main {
   .annotation-panel-open .reading-controls { flex-wrap:wrap; }
 }
 @media(max-width:999px) {
-  .annotation-overview[open] { width:min(360px,calc(100vw - 24px)); top:12px; right:12px; bottom:12px; }
+  .annotation-overview { --panel-width:min(360px,calc(100vw - 24px)); --panel-gap:12px; }
 }
-@media print { .annotation-overview,.annotation-toolbar,.annotation-mark { display:none; } body.annotation-panel-open { padding-right:0; } }
+@media print { #annotation-overview,.annotation-toolbar,.annotation-mark { display:none; } body.annotation-panel-open { padding-right:0; } }
 /* Keep annotation controls visible while the discussion list scrolls. */
-.annotation-overview[open] { display:flex; flex-direction:column; padding:14px; overflow:hidden; }
 .annotation-panel-header { flex:none; }
 .annotation-panel-heading { margin-bottom:4px; }
 .annotation-panel-header > input { width:100%; margin:6px 0; }
@@ -1325,7 +1331,12 @@ main {
 .annotation-navigation span { color:var(--muted); }
 .annotation-editor { flex:none; max-height:45%; overflow:auto; padding:8px 0; }
 .annotation-delivery { flex:none; max-height:25%; overflow:auto; padding:6px 0; }
-::highlight(annotation-active) { background:#f5cf65a6; color:inherit; }
+@property --annotation-focus {
+  syntax:"<color>";
+  inherits:true;
+  initial-value:#f5cf65a6;
+}
+::highlight(annotation-active) { background:var(--annotation-focus,#f5cf65a6); color:inherit; }
 .annotation-located-formula { background:#32634f18; }
 .annotation-active-formula { background:#f5cf65a6; outline:2px solid #be8a21; outline-offset:3px; border-radius:6px; }
 .annotation-overview[open]::details-content { display:flex; flex-direction:column; flex:1; min-height:0; }
@@ -1677,4 +1688,78 @@ body:has(#review-checklist[open]) { overflow:hidden; }
   .round-actions { width:100%; gap:6px; }
   .round-actions select { flex:1; min-width:100px; }
   .round-actions button { flex:1; white-space:nowrap; }
+}
+
+/* Only move fixed panels. Reading columns adopt their final widths immediately
+   so alignment and character anchoring never measure an intermediate layout. */
+@media screen and (prefers-reduced-motion:no-preference) {
+  .motion-ready { --motion-ease:cubic-bezier(.2,0,0,1); }
+  .motion-ready :is(.inline-change,.inline-change details) {
+    box-sizing:border-box;
+    transition:border-color .22s ease,box-shadow .22s ease,background-color .22s ease;
+  }
+  .motion-ready :is(.inline-change,.inline-change details)::details-content {
+    display:flow-root;
+  }
+  .motion-ready :is(.inline-change,.inline-change details):not([open])::details-content {
+    interactivity:inert;
+    pointer-events:none;
+  }
+  .motion-ready .inline-change>summary::before {
+    content:"";
+    width:12px;
+    height:16px;
+    background:linear-gradient(currentColor 0 0) center/10px 1.5px no-repeat,
+               linear-gradient(currentColor 0 0) center/1.5px 10px no-repeat;
+    transition:background-size .22s var(--motion-ease);
+  }
+  .motion-ready .inline-change[open]>summary::before {
+    background-size:10px 1.5px,1.5px 0;
+  }
+  .motion-ready .inline-change details>summary::before {
+    transition:transform .22s var(--motion-ease);
+  }
+
+  .motion-ready .changes-side,.motion-ready #sections-side {
+    transition:transform .22s var(--motion-ease),opacity .22s var(--motion-ease),display .22s allow-discrete;
+  }
+  .motion-ready:not(.directory-open) .changes-side,.motion-ready #sections-side[hidden] {
+    transform:translateX(calc(-100% - 16px));
+    opacity:0;
+    pointer-events:none;
+  }
+  /* The two directories occupy the same space. Never slide one over the other. */
+  .motion-ready.sections-open .changes-side,.motion-ready.directory-open #sections-side { transition:none; }
+  @starting-style {
+    .motion-ready .changes-side,.motion-ready #sections-side {
+      transform:translateX(calc(-100% - 16px));
+      opacity:0;
+    }
+  }
+
+  /* Keep the native summary button stationary when its discussion panel closes. */
+  @supports selector(details::details-content) and (transition-behavior:allow-discrete) {
+    .motion-ready .annotation-overview[open] {
+      padding:0; border:0; box-shadow:none; background:none; overflow:visible;
+    }
+    .motion-ready .annotation-overview::details-content {
+      position:fixed;
+      inset:var(--panel-gap) var(--panel-gap) var(--panel-gap) auto;
+      width:var(--panel-width);
+      box-sizing:border-box;
+      display:flex; flex-direction:column; padding:14px; overflow:hidden;
+      border:1px solid var(--line); border-radius:8px;
+      background:var(--surface); box-shadow:var(--shadow);
+      transition:transform .2s var(--motion-ease),opacity .2s var(--motion-ease);
+    }
+    .motion-ready .annotation-overview:not([open])::details-content {
+      /* Defer hiding on exit only. On entry the editor and selected card must
+         be measurable and focusable in the same event that opens the panel. */
+      transition:transform .2s var(--motion-ease),opacity .2s var(--motion-ease),content-visibility .2s allow-discrete;
+      transform:translateX(calc(100% + var(--panel-gap)));
+      opacity:0;
+      pointer-events:none;
+      interactivity:inert;
+    }
+  }
 }
