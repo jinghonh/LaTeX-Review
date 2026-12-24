@@ -21,6 +21,7 @@ _ICONS = {
     'columns-2': '<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M12 3v18"/>',
     'arrow-up-right': '<path d="M7 7h10v10"/><path d="M7 17 17 7"/>',
     'arrow-left': '<path d="m12 19-7-7 7-7"/><path d="M19 12H5"/>',
+    'undo': '<path d="M9 14 4 9l5-5"/><path d="M4 9h10a5 5 0 0 1 0 10H8"/>',
     'list-tree': '<path d="M21 12h-8"/><path d="M21 6H8"/><path d="M21 18h-8"/><path d="M3 6v4c0 1.1.9 2 2 2h3"/><path d="M3 10v6c0 1.1.9 2 2 2h3"/>',
     'list-filter': '<path d="M3 6h18"/><path d="M7 12h10"/><path d="M10 18h4"/>',
     'languages': '<path d="m5 8 6 6"/><path d="m4 14 6-6 2-3"/><path d="M2 5h12"/><path d="M7 2h1"/><path d="m22 22-5-10-5 10"/><path d="M14 18h6"/>',
@@ -44,10 +45,13 @@ def _read(name: str) -> str:
     return files('latex_review').joinpath(name).read_text(encoding='utf-8')
 
 
-def report_style() -> str:
-    return _read('ui.css') + _read('report.css')
+def report_style(*, revision: bool = False) -> str:
+    return _read('ui.css') + _read('report.css') + _read('inspection.css') + (_read('revision.css') + _read('workspace.css') + _read('collaboration.css') if revision else '')
 
 
 def local_template(name: str) -> str:
     html = _read(name).replace('/* ui.css */', _read('ui.css'))
+    if name == 'local_dashboard.html':
+        for asset in ('local_timeline.js', 'local_timeline.css'):
+            html = html.replace('/* ' + asset + ' */', _read(asset))
     return re.sub(r'<!--icon:([a-z0-9-]+)-->', lambda match: icon(match[1]), html)

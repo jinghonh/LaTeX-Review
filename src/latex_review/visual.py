@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
+from hashlib import sha256
 import json
 from pathlib import Path
 import re
@@ -84,21 +85,24 @@ def _render_page(pdf: Path, page: int, converter: str, scale: int, cache_directo
     return _pgm(data)
 
 
-def _pages(pdf: Path, output: Path, side: str, converter: str, info: str) -> tuple[list[tuple[int, int, bytes]], list[str]]:
+def _pages(pdf: Path, output: Path, side: str, converter: str, info: str
+           ) -> tuple[list[tuple[int, int, bytes]], list[str], list[str]]:
     metadata = _run([info, str(pdf)]).decode("utf-8", "replace")
     match = re.search(r"^Pages:\s*(\d+)", metadata, re.M)
     if not match or not 0 < int(match.group(1)) <= 80:
         raise ValueError("文档页数未知或超过 80 页预览限制")
     low = []
-    images = []
+    images, keys = [], []
     for page in range(1, int(match.group(1)) + 1):
         small = _render_page(pdf, page, converter, 96, output)
         large = _render_page(pdf, page, converter, 900, output)
         relative = f"pages/{side}/{page:04d}.png"
-        _write_managed(output, Path(relative), content=_png(*large))
+        image = _png(*large)
+        _write_managed(output, Path(relative), content=image)
         low.append(small)
         images.append(relative)
-    return low, images
+        keys.append(sha256(image).hexdigest()[:24])
+    return low, images, keys
 
 
 def _cost(a: tuple[int, int, bytes], b: tuple[int, int, bytes]) -> float:
@@ -160,10 +164,45 @@ def _page_for_location(location: SourceLocation | None, status: CompileStatus, o
     return (pages[0], "确定") if len(set(pages)) == 1 else (None, "审阅节点跨页")
 
 
+def _layout_warnings(output: Path, status: CompileStatus) -> list[str] | None:
+    """Extract bounded summaries only. A private compile log can contain local paths and prose."""
+    if status.status != 'success' or status.log != f'compiled/{status.side}/compile.log':
+        return None
+    path = output / status.log
+    try:
+        if path.is_symlink() or not path.resolve().is_relative_to(output.resolve()):
+            return None
+        with path.open('rb') as stream:
+            text = stream.read(16 * 1024 * 1024).decode('utf-8', 'replace')
+    except OSError:
+        return None
+    _, marker, log = text.rpartition('--- TeX log ---')
+    if not marker or not log.strip():
+        return None
+    warnings = []
+    for match in re.finditer(r'Overfull \\([hv])box \(([0-9]{1,9}(?:\.[0-9]{1,9})?)pt too (?:wide|high)\)([^\n]*)', log):
+        dimension = '横向' if match[1] == 'h' else '纵向'
+        lines = re.search(r'\blines? ([0-9]{1,9})(?:--([0-9]{1,9}))?', match[3])
+        where = (' · 源码行 ' + lines[1] + ('–' + lines[2] if lines[2] else '')) if lines else ''
+        warnings.append(f'{dimension}溢出 {match[2]} pt{where}')
+        if len(warnings) >= 100:
+            warnings.append('溢出记录仅展示前 100 条')
+            break
+    for phrase, message in [('There were undefined references', '存在未解析的交叉引用'),
+                            ('There were undefined citations', '存在未解析的文献引用'),
+                            ('There were multiply-defined labels', '存在重复标签'),
+                            ('Rerun to get cross-references right', '交叉引用需要再次编译')]:
+        if phrase in log:
+            warnings.append(message)
+    return warnings
+
+
 def build_visual(old: CompileStatus, new: CompileStatus, output: Path, document: ReviewDocument | None = None,
                  sources: tuple[ProjectSource, ...] = ()
                  ) -> tuple[dict, tuple[Diagnostic, ...]]:
     result: dict = {"old": [], "new": [], "pairs": [], "changes": {}, "comparable": False}
+    result['warnings'] = {status.side: _layout_warnings(output, status) for status in (old, new)}
+    result['page_keys'] = {}
     diagnostics: list[Diagnostic] = []
     safe_path, forbidden = _safe_path(sources, output)
     converter, info = (_program(name, safe_path, forbidden) for name in ("pdftoppm", "pdfinfo"))
@@ -175,7 +214,8 @@ def build_visual(old: CompileStatus, new: CompileStatus, output: Path, document:
             if status.status != "success" or not status.pdf:
                 continue
             try:
-                bitmaps[side], result[side] = _pages(output / status.pdf, output, side, converter, info)
+                bitmaps[side], result[side], result['page_keys'][side] = _pages(
+                    output / status.pdf, output, side, converter, info)
             except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
                 diagnostics.append(Diagnostic("page_preview_failed", "warning", f"{side} 侧页面预览失败：{exc}"))
         if "old" in bitmaps and "new" in bitmaps:

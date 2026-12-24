@@ -159,6 +159,15 @@ def page_association(association):
                            for candidate in association['candidates']]}
 
 
+def original_excerpt(original, association):
+    """Only repeat the original paragraph when its wording has changed."""
+    result = {k: original[k] for k in ('quote', 'kind')}
+    current = association.get('anchor')
+    if current and 'unit_text' in original and original['kind'] == 'text' and original['unit_text'] != current['unit_text']:
+        result['unit_text'] = original['unit_text']
+    return result
+
+
 def page_projection(value):
     """Keep UI messages/current anchors; omit duplicated historical text."""
     threads = []
@@ -166,7 +175,7 @@ def page_projection(value):
         threads.append({**{k: v for k, v in thread.items() if k not in
                            ('original_anchor', 'current_anchor', 'associations', 'history', 'messages')},
                         'association': page_association(thread['association']),
-                        'original_anchor': {k: thread['original_anchor'][k] for k in ('quote', 'kind')},
+                        'original_anchor': original_excerpt(thread['original_anchor'], thread['association']),
                         'messages': [{k: v for k, v in m.items() if k != 'edits'} for m in thread['messages']],
                         'history': [{'at': h['at'], 'method': h['method']} for h in thread['history']]})
     return {**value, 'threads': threads}

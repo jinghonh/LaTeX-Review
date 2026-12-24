@@ -78,6 +78,7 @@ class ParsedProject:
     bibliography: dict[str, BibliographyEntry] = field(default_factory=dict)
     macros: dict[str, MacroPlaceholder] = field(default_factory=dict)
     compiled_numbering: dict = field(default_factory=dict, repr=False, compare=False)
+    frozen_graphics: dict | None = field(default=None, repr=False, compare=False)
 
     @cached_property
     def document_class(self) -> str:

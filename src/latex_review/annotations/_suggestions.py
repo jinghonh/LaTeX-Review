@@ -62,7 +62,7 @@ def prepare(content, anchor, value):
     return suggestion
 
 
-def inspect(root, suggestion):
+def _inspect_interval(root, suggestion, files):
     validate(suggestion)
     if suggestion.get('status') == 'applied':
         error('建议已应用，禁止重复应用')
@@ -73,9 +73,12 @@ def inspect(root, suggestion):
     path = root / span['file']
     if path.is_symlink() or not path.resolve().is_relative_to(root):
         error('源码路径不可越过项目目录或使用符号链接')
-    raw = path.read_bytes()
-    text = raw.decode('utf-8')
-    if hashlib.sha256(raw).hexdigest() != span['sha256']:
+    path = path.resolve()
+    if path not in files:
+        raw = path.read_bytes()
+        files[path] = (raw, raw.decode('utf-8'), hashlib.sha256(raw).hexdigest())
+    raw, text, fingerprint = files[path]
+    if fingerprint != span['sha256']:
         error('源码版本已变化，建议已过期')
     start, end = span['start'], span['end']
     if not isinstance(start, int) or not isinstance(end, int) or not 0 <= start < end <= len(text) or text[start:end] != suggestion['original_chunk']:
@@ -84,11 +87,97 @@ def inspect(root, suggestion):
     # Match the existing file's line endings without universal-newline translation.
     if b'\r\n' in raw and b'\n' not in raw.replace(b'\r\n', b''):
         replacement = replacement.replace('\r\n', '\n').replace('\n', '\r\n')
-    updated = text[:start] + replacement + text[end:]
+    return path, start, end, replacement
+
+
+def _unified_diff(name, text, updated):
     rows = difflib.unified_diff(text.splitlines(keepends=True), updated.splitlines(keepends=True),
-                                      fromfile=span['file'], tofile=span['file'])
+                                fromfile=name, tofile=name)
     diff = ''.join(row if row.endswith('\n') else row + '\n\\ No newline at end of file\n' for row in rows)
-    return path, raw, updated.encode('utf-8'), diff
+    return diff
+
+
+def inspect(root, suggestion):
+    files = {}
+    path, start, end, replacement = _inspect_interval(root, suggestion, files)
+    raw, text, _ = files[path]
+    updated = text[:start] + replacement + text[end:]
+    return path, raw, updated.encode('utf-8'), _unified_diff(suggestion['source_span']['file'], text, updated)
+
+
+def resolve(content, data, items):
+    """Only stored suggestions bound to this version's writable source units are eligible."""
+    from ._validation import exact_keys
+    if not isinstance(items, list) or not 1 <= len(items) <= 100:
+        error('每次请选择 1 至 100 条源码建议')
+    units = {u['id']: u for u in content['units']}
+    selected = []
+    seen = set()
+    for ref in items:
+        fields = ('thread_id', 'message_id')
+        exact_keys(ref, fields, fields)
+        if not all(isinstance(ref[key], str) for key in fields):
+            error('批注或消息编号无效')
+        key = (ref['thread_id'], ref['message_id'])
+        if key in seen:
+            error('请勿重复选择同一条建议')
+        seen.add(key)
+        thread = data['threads'].get(key[0])
+        message = next((m for m in thread['messages'] if m['id'] == key[1] and not m['deleted_at']),
+                       None) if thread and not thread['deleted_at'] else None
+        if not message or not message.get('suggested_replacement'):
+            error('替换建议不存在')
+        suggestion = message['suggested_replacement']
+        owner = units.get(suggestion.get('unit_id'), {}).get('source_span') or {}
+        span = suggestion.get('source_span') or {}
+        if (suggestion.get('version_id') != content['version_id'] or not owner.get('reliable')
+                or not owner.get('writable') or span.get('file') != owner.get('file')
+                or span.get('sha256') != owner.get('sha256')
+                or not owner['start'] <= span.get('start', -1) < span.get('end', -1) <= owner['end']):
+            error(suggestion.get('reason') or '建议源码区间与当前正文不一致，拒绝应用')
+        selected.append((thread, message, suggestion))
+    return selected
+
+
+def combined(root, selected):
+    """Plan edits on the same original bytes. Never apply offsets to a prior replacement."""
+    files, groups = {}, {}
+    for _, _, suggestion in selected:
+        path, start, end, replacement = _inspect_interval(root, suggestion, files)
+        groups.setdefault(path, []).append((start, end, replacement))
+    changes = []
+    for path, edits in groups.items():
+        name = path.relative_to(root).as_posix()
+        raw, text, _ = files[path]
+        chunks, offset = [], 0
+        for start, end, replacement in sorted(edits):
+            if start < offset:
+                error(f'{name} 存在重叠的源码建议，请取消冲突项后重新预览')
+            if text[start:end] == replacement:
+                error(f'{name} 中存在与原文完全相同的建议')
+            chunks.extend((text[offset:start], replacement))
+            offset = end
+        chunks.append(text[offset:])
+        updated = ''.join(chunks)
+        changes.append((path, raw, updated.encode('utf-8'), _unified_diff(name, text, updated)))
+    return changes
+
+
+def commit(root, data, changes, selected, now):
+    fingerprints = {}
+    for path, original, updated, _ in changes:
+        replace(path, updated, expected=original)
+
+        def restore_source(path=path, original=original, updated=updated):
+            # Do not overwrite an editor's concurrent changes, even during compensation.
+            if path.read_bytes() == updated:
+                replace(path, original, expected=updated)
+        data.on_rollback(restore_source)
+        fingerprints[path] = hashlib.sha256(updated).hexdigest()
+    for thread, message, suggestion in selected:
+        path = (root / suggestion['source_span']['file']).resolve()
+        suggestion.update(status='applied', applied_at=now, applied_sha256=fingerprints[path])
+        message['updated_at'] = thread['updated_at'] = now
 
 
 def replace(path, raw, *, expected=None):

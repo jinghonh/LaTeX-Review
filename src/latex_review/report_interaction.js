@@ -18,6 +18,7 @@
   });
   const kind = document.getElementById('kind-filter');
   const category = document.getElementById('category-filter');
+  const review = document.getElementById('review-filter');
   const mode = document.getElementById('reading-mode');
   const count = document.getElementById('filter-count');
   const status = document.getElementById('jump-status');
@@ -27,16 +28,33 @@
   const changeTriggers = new Map();
   let arrangeInlineChanges = () => {};
   let selected = -1;
+  // A state change can hide the selected card. Keep its place in reading order
+  // without leaving an invisible card selected or editable.
+  let resumeAfter = -1;
   function readingView() { return layout && layout.value === 'reading'; }
   const scrolling = comparisonScrolling();
   function updateSelection(card) {
     selected = cards.indexOf(card);
+    if (card) resumeAfter = -1;
     document.dispatchEvent(new CustomEvent('review-selection', {detail: card?.id || null}));
     if (!layout) return;
     cards.forEach(item => item.setAttribute('aria-current', String(item === card)));
     inlineChanges.forEach((detail, item) => detail.setAttribute('aria-current', String(item === card)));
-    document.getElementById('current-change').textContent = card ?
-      '第 ' + (selected + 1) + ' / ' + cards.length + ' 处变更' : '尚未选择变更';
+    updatePositionLabel();
+  }
+  function updatePositionLabel() {
+    const label = document.getElementById('current-change');
+    if (!label) return;
+    const round = document.getElementById('round-filter');
+    if (round && round.value !== 'all') {
+      const visible = visibleCards();
+      const group = round.value === 'delta' ? '本轮变化' : round.selectedOptions[0].text.split(' · ')[0];
+      label.textContent = group + ' ' + (selected < 0 ? '共 ' + visible.length + ' 项' :
+        (visible.indexOf(cards[selected]) + 1) + ' / ' + visible.length);
+      return;
+    }
+    label.textContent = selected >= 0 ? '第 ' + (selected + 1) + ' / ' + cards.length + ' 处变更' :
+      resumeAfter >= 0 ? '从第 ' + (resumeAfter + 1) + ' 项继续' : '尚未选择变更';
   }
   function updateInlineVisibility() {
     inlineChanges.forEach((detail, card) => {
@@ -49,7 +67,7 @@
   }
   function updateTriggerState() {
     changeTriggers.forEach((triggers, card) => {
-      const expanded = readingView() && inlineChanges.get(card).open;
+      const expanded = readingView() && !card.hidden && inlineChanges.get(card).open;
       triggers.forEach(trigger => {
         trigger.setAttribute('aria-expanded', String(expanded));
         trigger.classList.toggle('is-active-change', expanded && cards[selected] === card);
@@ -181,17 +199,31 @@
     }
     arrangeInlineChanges();
   }
-  function filter() {
+  function inRound(card) {
+    const value = document.getElementById('round-filter')?.value;
+    return !value || value === 'all' || (value === 'delta' ? card.dataset.round !== 'same' : card.dataset.round === value);
+  }
+  function filter({keepPosition = false} = {}) {
+    if (!keepPosition && resumeAfter >= 0) {
+      resumeAfter = -1;
+      updatePositionLabel();
+    }
     let shown = 0;
     cards.forEach(card => {
-      const visible = (kind.value === 'all' || card.dataset.kind === kind.value) &&
+      const visible = inRound(card) && (kind.value === 'all' || card.dataset.kind === kind.value) &&
         (category.value === 'all' || card.dataset.categories.split(' ').includes(category.value)) &&
-        (!document.getElementById('review-filter') || document.getElementById('review-filter').value === 'all' ||
-         (card.dataset.reviewState || 'unreviewed') === document.getElementById('review-filter').value);
+        (!review || review.value === 'all' || (card.dataset.reviewState || 'unreviewed') === review.value);
       card.hidden = !visible; if (visible) shown++;
     });
     count.textContent = '显示 ' + shown + ' / ' + cards.length + ' 项主变更';
-    if (selected >= 0 && cards[selected].hidden) updateSelection(null);
+    const badge = document.querySelector('#toggle-changes .control-count');
+    if (badge) badge.textContent = shown;
+    if (selected >= 0 && cards[selected].hidden) {
+      if (keepPosition) resumeAfter = selected;
+      updateSelection(null);
+      clearHighlights();
+    }
+    updatePositionLabel();
     updateInlineVisibility();
     context();
   }
@@ -199,6 +231,11 @@
   category.addEventListener('change', filter);
   mode.addEventListener('change', context);
   filter();
+
+  function clearHighlights() {
+    document.querySelectorAll('.preview-side .is-highlighted').forEach(node => node.classList.remove('is-highlighted'));
+    document.querySelectorAll('.preview-side .is-cell-highlighted').forEach(node => node.classList.remove('is-cell-highlighted'));
+  }
 
   function jump(button, scroll = true) {
     const card = button.closest('.change-card') || cards.find(item =>
@@ -210,8 +247,7 @@
       for (let parent = detail.parentElement; parent && parent !== panels.new; parent = parent.parentElement)
         parent.classList.remove('context-hidden');
     }
-    document.querySelectorAll('.preview-side .is-highlighted').forEach(node => node.classList.remove('is-highlighted'));
-    document.querySelectorAll('.preview-side .is-cell-highlighted').forEach(node => node.classList.remove('is-cell-highlighted'));
+    clearHighlights();
     const messages = [];
     let sharedTarget = null;
     const sentenceJump = button.classList.contains('detail-jump') &&
@@ -300,15 +336,23 @@
     if (!button) return;
     const card = button.closest('.change-card') || cards.find(item =>
       inlineChanges.get(item)?.contains(button));
-    if (card?.hidden && (origin === 'sentence' || origin === 'translation' || origin === 'page')) {
-      if (origin !== 'page' || (kind.value !== 'all' && kind.value !== card.dataset.kind))
-        kind.value = 'all';
-      if (origin !== 'page' || (category.value !== 'all' && !card.dataset.categories.split(' ').includes(category.value)))
-        category.value = 'all';
+    if (card && origin !== 'mode') {
+      window.reviewPlaces?.depart(card.id);
+      document.querySelector('.search-target')?.classList.remove('search-target');
+    }
+    if (card?.hidden && ['sentence', 'translation', 'page', 'undo'].includes(origin)) {
+      if (!inRound(card)) {
+        document.getElementById('round-filter').value = 'all';
+        document.dispatchEvent(new Event('review-round-revealed'));
+      }
+      if (kind.value !== card.dataset.kind) kind.value = 'all';
+      if (!card.dataset.categories.split(' ').includes(category.value)) category.value = 'all';
+      if (review && review.value !== card.dataset.reviewState) review.value = 'all';
       filter();
     }
+    if (card?.hidden) return;
     if (origin === 'page') {
-      if (!card || card.hidden) return;
+      if (!card) return;
       card.scrollIntoView({block: 'center', behavior: 'auto'});
       button.focus({preventScroll: true});
     }
@@ -328,30 +372,44 @@
   document.getElementById('changes-side').addEventListener('click', event => {
     const button = event.target.closest('button[data-old][data-new]');
     if (!button) return;
-    const card = button.closest('.change-card');
-    selected = cards.indexOf(card);
     navigate(button);
   });
-  function step(direction) {
-    const visible = visibleCards();
-    if (!visible.length) { status.textContent = '当前筛选没有变更。'; return; }
-    let index = visible.indexOf(cards[selected]);
-    index = Math.max(0, Math.min(visible.length - 1, index + direction));
-    if (selected < 0) index = direction > 0 ? 0 : visible.length - 1;
-    const card = visible[index];
-    selected = cards.indexOf(card);
+  function visit(card, origin = 'step') {
+    navigate(card.querySelector('.change-jump'), origin);
     card.scrollIntoView({block: 'nearest', behavior: 'auto'});
     const focusTarget = readingView() ? inlineChanges.get(card)?.querySelector('summary') : card.querySelector('.change-jump');
-    if (focusTarget) focusTarget.focus({preventScroll: true});
-    navigate(card.querySelector('.change-jump'), 'step');
+    if (focusTarget?.getClientRects().length) focusTarget.focus({preventScroll: true});
+  }
+  let feedbackTimer;
+  function notify(message) {
+    const feedback = document.getElementById('review-feedback');
+    feedback.textContent = message;
+    clearTimeout(feedbackTimer);
+    feedbackTimer = setTimeout(() => { feedback.textContent = ''; }, 2200);
+  }
+  function step(direction, announceEnd = true) {
+    let from = selected >= 0 ? selected : resumeAfter;
+    if (from < 0 && direction < 0) from = cards.length;
+    for (let i = from + direction; i >= 0 && i < cards.length; i += direction) {
+      if (!cards[i].hidden) {
+        visit(cards[i]);
+        return true;
+      }
+    }
+    if (!announceEnd) return false;
+    if (!visibleCards().length) {
+      status.textContent = '当前筛选没有变更。';
+      notify(status.textContent);
+    } else notify(direction > 0 ? '已到最后一处' : '已到第一处');
+    return false;
   }
   document.getElementById('previous-change').addEventListener('click', () => step(-1));
   document.getElementById('next-change').addEventListener('click', () => step(1));
   document.addEventListener('keydown', event => {
     const target = event.target;
-    if (event.defaultPrevented || target.isContentEditable ||
+    if (event.defaultPrevented || event.isComposing || target.isContentEditable || target.closest('dialog') ||
         /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName)) return;
-    if (event.altKey && !event.ctrlKey && !event.metaKey &&
+    if (!window.reviewPreferences && event.altKey && !event.ctrlKey && !event.metaKey &&
         (event.key === 'ArrowUp' || event.key === 'ArrowDown')) {
       event.preventDefault(); step(event.key === 'ArrowUp' ? -1 : 1);
     }
@@ -537,7 +595,7 @@
   if (layout) {
     const directoryButton = document.getElementById('toggle-changes');
     function directory(open) {
-      if (open) window.reviewSections?.close();
+      if (open) { window.reviewWorkspace?.close(); window.reviewSections?.close(); }
       document.body.classList.toggle('directory-open', open);
       directoryButton.setAttribute('aria-expanded', String(open));
       arrangeInlineChanges();
@@ -554,7 +612,7 @@
       directory(false); directoryButton.focus();
     });
     document.addEventListener('keydown', event => {
-      if (event.key === 'Escape' && document.body.classList.contains('directory-open')) {
+      if (event.key === 'Escape' && !event.target.closest('dialog') && document.body.classList.contains('directory-open')) {
         directory(false); directoryButton.focus();
       }
     });
@@ -719,6 +777,54 @@
       });
       return comparison;
     }
+    // Use the existing preview and the first diff group. Never copy interactive
+    // markup, annotation anchors or MathJax nodes into a summary.
+    function changeExcerpt(summary, card, oldNode, newNode, list, specifics) {
+      const group = specifics.querySelector('.diff-group') || list.querySelector('.diff-group');
+      const cell = list.querySelector('[data-old-row]:not([data-old-row=""])[data-old-column]:not([data-old-column=""])');
+      const normalize = text => (text || '').replace(/\s+/g, ' ').trim();
+      const excerpt = document.createElement('span');
+      excerpt.className = 'change-excerpt';
+      let before, after;
+      if (group) {
+        function changedText(side) {
+          const runs = Array.from(group.querySelectorAll('.diff-row-' + side + ' .diff-snippet > *'));
+          const changed = run => run.matches('del,ins');
+          const start = runs.findIndex(changed);
+          if (start < 0) return '';
+          return runs.slice(start, runs.findLastIndex(changed) + 1).map(run => run.textContent).join('');
+        }
+        before = changedText('old');
+        after = changedText('new');
+      } else if (cell?.dataset.newRow && cell.dataset.newColumn) {
+        const value = (node, row, column) =>
+          node?.querySelector('td[data-row="' + row + '"][data-column="' + column + '"]')?.textContent;
+        before = value(oldNode, cell.dataset.oldRow, cell.dataset.oldColumn);
+        after = value(newNode, cell.dataset.newRow, cell.dataset.newColumn);
+        if (before && after) excerpt.append('第 ' + cell.dataset.newRow + ' 行 ' + cell.dataset.newColumn + ' 列 · ');
+      } else if ((newNode || oldNode)?.classList.contains('node-equation')) {
+        const equation = node => node?.querySelector('.math-tex')?.textContent
+          .replace(/^\\begin\{equation\*?\}|\\end\{equation\*?\}$/g, '').replace(/\\tag\{[^{}]*\}$/, '');
+        before = equation(oldNode);
+        after = equation(newNode);
+      } else if (card.dataset.kind === 'removed' || card.dataset.kind === 'added') {
+        before = oldNode?.querySelector('figcaption, .table-caption, h2, h3, h4')?.textContent;
+        after = newNode?.querySelector('figcaption, .table-caption, h2, h3, h4')?.textContent;
+      }
+      before = normalize(before);
+      after = normalize(after);
+      if (before === after || before === '此处暂无法预览' || after === '此处暂无法预览') return;
+      const limit = before && after ? 38 : 76;
+      function part(text, tag) {
+        const span = document.createElement(tag);
+        span.textContent = text.length > limit ? text.slice(0, limit) + '…' : text;
+        excerpt.append(span);
+      }
+      if (before) part(before, 'del');
+      if (before && after) excerpt.append(' → ');
+      if (after) part(after, 'ins');
+      summary.append(excerpt);
+    }
     cards.forEach((card, index) => {
       const button = card.querySelector('.change-jump');
       const target = button.dataset.new ? document.getElementById('new-' + button.dataset.new) : null;
@@ -735,7 +841,8 @@
       label.textContent = kindText + ' · ' + String(index + 1).padStart(2, '0');
       const hint = document.createElement('span'); hint.className = 'change-label';
       hint.textContent = '查看具体改动';
-      summary.append(label, hint); detail.append(summary);
+      const state = document.createElement('span'); state.className = 'inline-state';
+      summary.append(label, hint, state); detail.append(summary);
       const heading = document.createElement('p'); heading.className = 'inline-heading';
       const categories = Array.from(card.querySelectorAll('.badge')).map(badge => badge.textContent).join(' · ');
       heading.textContent = categories;
@@ -787,7 +894,8 @@
         const comparison = compactDiff(oldNode?.querySelector('p'), target?.querySelector('p'), 1);
         groupCount = comparison.children.length; specifics.append(comparison);
       }
-      hint.textContent = groupCount ? groupCount + ' 处改动' : '查看变更明细';
+      hint.textContent = groupCount ? groupCount + ' 处改动' : categories || '查看变更明细';
+      changeExcerpt(summary, card, oldNode, target, list, specifics);
       specificsSummary.textContent = '具体改动' + (groupCount ? ' · ' + groupCount + ' 处' : '');
       specifics.append(list);
       specifics.addEventListener('toggle', () => arrangeInlineChanges());
@@ -920,7 +1028,7 @@
     });
     // Keep notes beside their source; expanded or adjacent notes move down without overlapping.
     arrangeInlineChanges = () => {
-      const availableWidth = innerWidth - ((document.body.classList.contains('directory-open') || document.body.classList.contains('sections-open')) ? 340 : 0);
+      const availableWidth = innerWidth - (window.reviewWorkspace?.width() || 0) - ((document.body.classList.contains('directory-open') || document.body.classList.contains('sections-open')) ? 340 : 0);
       const marginNotes = readingView() && availableWidth >= 800;
       document.body.classList.toggle('margin-notes', marginNotes);
       const main = document.querySelector('main');
@@ -988,6 +1096,7 @@
   }));
   window.reviewNavigation = Object.freeze({
     get scrollMode() { return scrolling.preference; },
+    arrangeInlineChanges,
     holdPosition: scrolling.holdPosition,
     annotation(id) {
       const card = cards.find(item => item.id === id);
@@ -995,7 +1104,24 @@
     },
     sentence(originalId) { navigate(sentenceTargets.get(originalId), 'translation'); },
     filter,
+    notify,
+    advance() { return step(1, false); },
+    revisit(id) {
+      const card = cards.find(item => item.id === id);
+      if (card) visit(card, 'undo');
+    },
     selected() { return cards[selected]?.id || null; },
+    get resumeAfter() { return cards[resumeAfter]?.id || null; },
+    restoreCursor(id) {
+      resumeAfter = cards.findIndex(card => card.id === id && card.hidden);
+      updatePositionLabel();
+    },
+    reset() {
+      updateSelection(null);
+      openInlineChange(null);
+      clearHighlights();
+      document.querySelectorAll('.search-target').forEach(el=>el.classList.remove('search-target'));
+    },
     select(id) {
       const card = cards.find(item => item.id === id);
       if (card && !card.hidden) navigate(card.querySelector('.change-jump'), 'step');
@@ -1016,6 +1142,7 @@
     node(side, id, translated = false, start = false) {
       const target = document.getElementById(side + '-' + id);
       if (!target) return;
+      window.reviewPlaces?.depart(target.id);
       if (side === 'old' && readingView()) {
         // Switch layout without the mode handler navigating to an unrelated selected change.
         updateSelection(null);

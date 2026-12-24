@@ -41,6 +41,8 @@ def test_web_settings(tmp_path, translation_report, provider, isolated_browser, 
             page = isolated_browser.new_page()
             page.set_default_timeout(5000)
             page.goto(f'http://127.0.0.1:{server.server_port}/report.html', wait_until='domcontentloaded')
+            if not live:
+                page.click('#report-more > summary')
             page.click('#translation-settings')
             dialog = page.locator('dialog.translation-preferences')
             dialog.wait_for()
@@ -57,6 +59,8 @@ def test_web_settings(tmp_path, translation_report, provider, isolated_browser, 
             assert calls[0]['authorization'] == 'Bearer mock-secret'
             assert calls[0]['body']['model'] == 'model-B'
             assert calls[0]['body']['reasoning_effort'] == 'high'
+            if not live:
+                page.click('#report-more > summary')
             page.click('#translation-settings')
             dialog.wait_for()
             assert not page.input_value('[name=api_key]')
@@ -136,6 +140,7 @@ def test_switch_services_and_fetch_before_applying(translation_report, provider,
             models = dialog.locator('[aria-label=可用模型]')
 
             def open_settings():
+                page.click('#report-more > summary')
                 page.click('#translation-settings')
                 dialog.wait_for()
 

@@ -271,7 +271,7 @@ class AnnotationStore:
         """Shared structured mutation API used unchanged by CLI and local HTTP."""
         if isinstance(request, dict) and request.get('operation') == 'batch':
             return self._batch(content, request, progress=progress, incremental=incremental)
-        if isinstance(request, dict) and request.get('operation') in ('suggestion_preview', 'suggestion_apply'):
+        if isinstance(request, dict) and request.get('operation') in ('suggestion_preview', 'suggestion_apply', 'suggestions_preview', 'suggestions_apply'):
             return self._suggestion(content, request)
         self._validate_request(request)
         revision = request['expected_revision']
@@ -307,6 +307,7 @@ class AnnotationStore:
             return response
 
     def _delta(self, data, content, ids, start_revision):
+        from ..annotation_output import original_excerpt
         affected = {key: data['threads'][key] for key in dict.fromkeys(ids)}
         threads, anchors = [], {}
         def page_anchor(old):
@@ -339,7 +340,7 @@ class AnnotationStore:
             # Transaction-local values are serialized before they escape; no live store graph is shared.
             rendered = {k: v for k, v in thread.items() if k not in
                 ('original_anchor', 'current_anchor', 'associations', 'messages', 'history')}
-            rendered.update(original_anchor={k: thread['original_anchor'][k] for k in ('quote', 'kind')},
+            rendered.update(original_anchor=original_excerpt(thread['original_anchor'], association),
                 messages=[{k: v for k, v in message.items() if k != 'edits'} for message in thread['messages']],
                 history=[{k: event[k] for k in ('at', 'method')} for event in thread['history']], association=association)
             threads.append(rendered)
@@ -583,14 +584,19 @@ class AnnotationStore:
             return response
 
     def _suggestion(self, content, request):
-        """Commit a source suggestion, restoring source if storage fails."""
-        from ._suggestions import error, inspect, replace
+        """One source transaction per selection, with a mandatory combined preview for batches."""
+        from . import _suggestions
         from ..project_profile import load
-        if load(self.root).get("project", {}).get("read_only") and request.get("operation") == "suggestion_apply":
+        operation = request['operation']
+        multiple = operation.startswith('suggestions_')
+        apply = operation.endswith('_apply')
+        if apply and load(self.root).get("project", {}).get("read_only"):
             raise AnnotationError("论文项目为只读，不能应用源码修改")
-        import hashlib
-        exact_keys(request, ('operation', 'expected_revision', 'thread_id', 'message_id'),
-              ('operation', 'expected_revision', 'thread_id', 'message_id'))
+        fields = ['operation', 'expected_revision']
+        fields.extend(['items'] if multiple else ['thread_id', 'message_id'])
+        if multiple and apply:
+            fields.append('preview_id')
+        exact_keys(request, fields, fields)
         _integer(request['expected_revision'], 'expected_revision')
         with self._locked() as data:
             if data['revision'] != request['expected_revision']:
@@ -599,29 +605,25 @@ class AnnotationStore:
                 raise AnnotationConflict(f"批注版本已变化（期望修订号 {exp}，实际修订号 {act}），请重新读取",
                     {'code': 'revision_conflict', 'reasons': ['annotation_revision_changed'],
                      'expected_revision': exp, 'actual_revision': act})
-            thread = data['threads'].get(request['thread_id'])
-            message = next((m for m in thread['messages'] if m['id'] == request['message_id'] and not m['deleted_at']), None) if thread and not thread['deleted_at'] else None
-            if not message or not message.get('suggested_replacement'):
-                error('替换建议不存在')
-            suggestion = message['suggested_replacement']
-            unit = next((u for u in content['units'] if u['id'] == suggestion.get('unit_id')), None)
-            owner = unit.get('source_span', {}) if unit else {}
-            span = suggestion.get('source_span') or {}
-            if suggestion.get('version_id') != content['version_id'] or not owner.get('reliable') or not owner.get('writable') or span.get('file') != owner.get('file') or span.get('sha256') != owner.get('sha256') or not owner['start'] <= span.get('start', -1) < span.get('end', -1) <= owner['end']:
-                error(suggestion.get('reason') or '建议源码区间与当前正文不一致，拒绝应用')
-            path, original, updated, diff = inspect(self.root, suggestion)
-            result = {'thread_id': thread['id'], 'message_id': message['id'], 'diff': diff, 'source_changed': False}
-            if request['operation'] == 'suggestion_apply':
-                replace(path, updated, expected=original)
-                def restore_source():
-                    # Restore only while the file still holds this replacement.
-                    if path.read_bytes() == updated:
-                        replace(path, original)
-                data.on_rollback(restore_source)
-                suggestion.update(status='applied', applied_at=_now(), applied_sha256=hashlib.sha256(updated).hexdigest())
-                message['updated_at'] = thread['updated_at'] = _now()
+            items = request['items'] if multiple else [{k: request[k] for k in ('thread_id', 'message_id')}]
+            selected = _suggestions.resolve(content, data, items)
+            if multiple:
+                changes = _suggestions.combined(self.root, selected)
+                files = [path.relative_to(self.root).as_posix() for path, *_ in changes]
+                diff = ''.join(edit[3] for edit in changes)
+                preview_id = digest([content['version_id'], data['revision'], items, files, diff])
+                if apply and request['preview_id'] != preview_id:
+                    raise AnnotationError('选择或预览已变化，请重新预览源码差异')
+                result = dict(preview_id=preview_id, files=files, count=len(items), diff=diff)
+            else:
+                changes = [_suggestions.inspect(self.root, selected[0][2])]
+                result = dict(**items[0], diff=changes[0][3])
+            if apply:
+                _suggestions.commit(self.root, data, changes, selected, _now())
                 self._write(data)
-                result.update(source_changed=True, source_file=str(path))
+                if not multiple:
+                    result['source_file'] = str(changes[0][0])
+            result['source_changed'] = apply
             return {**self._view(data, content), 'result': result}
 
     @staticmethod
@@ -781,7 +783,7 @@ class AnnotationSession:
 
     ``execute`` is the only mutation entry. Every result carries the current revision;
     a stale ``expected_revision`` raises ``AnnotationConflict`` and changes nothing.
-    A committed ``suggestion_apply`` reports ``result.source_changed``; callers owning a
+    A committed source change (single or batch) reports ``result.source_changed``; callers owning a
     report decide whether to rebuild it.
     """
     def __init__(self, store, content):
@@ -815,7 +817,7 @@ class AnnotationSession:
         if operation == 'locate':
             exact_keys(request, ('operation', 'selection'), ('operation', 'selection'))
             return {'anchor': make_anchor(content, request['selection'])}
-        fast = incremental and operation not in ('import', 'suggestion_preview', 'suggestion_apply')
+        fast = incremental and operation not in ('import', 'suggestion_preview', 'suggestion_apply', 'suggestions_preview', 'suggestions_apply')
         return self._store._dispatch(content, request, progress=progress, incremental=fast)
 
     def read(self, *, progress=None):

@@ -568,6 +568,7 @@ def test_browser_translation_inline_controls_highlights_and_static_export(provid
             page.locator('.inline-change[open] .inline-translation > summary').click()
             assert page.locator('.inline-change[open] .inline-translation .translation-block').first.is_hidden()
             page.locator("#translation-mode").select_option("bilingual")
+            page.locator('#report-more > summary').click()
             with page.expect_download() as pending:
                 page.locator("#translation-export").click()
             exported = tmp_path / "translated.html"
@@ -579,6 +580,7 @@ def test_browser_translation_inline_controls_highlights_and_static_export(provid
             assert page.locator('[data-translate-change]:visible').count() == 0
             page.locator('#next-change').click()
             assert page.locator('.inline-change[open] .inline-translation .translation-block').first.is_visible()
+            page.locator('#report-more > summary').click()
             page.locator('#translation-export').click()
             assert page.locator('#translation-status').is_visible()
             assert '请通过本机服务导出' in page.locator('#translation-status').inner_text()
@@ -791,7 +793,7 @@ def test_inline_only_translation_click_jumps_to_original_sentence(tmp_path, prov
             page.locator('#close-changes').click()
             translated.click()
             assert page.locator("#kind-filter").input_value() == "all"
-            assert page.locator("#category-filter").input_value() == "all"
+            assert page.locator("#category-filter").input_value() == matching_category
             assert card.get_attribute("hidden") is None
             if layout == "reading":
                 assert page.locator("#inline-" + unit["change_id"]).get_attribute("open") is not None

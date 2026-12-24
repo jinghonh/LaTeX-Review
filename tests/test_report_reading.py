@@ -391,7 +391,8 @@ def test_sentence_reveals_filtered_card_and_print_restores_flow(sentence_report,
     page.locator('#close-changes').click()
     first.click()
     assert page.locator('#kind-filter').input_value() == 'all'
-    assert page.locator('#category-filter').input_value() == 'all'
+    # Keep the compatible category just as a jump from a compiled page does.
+    assert page.locator('#category-filter').input_value() == 'text'
     assert detail.is_visible()
     assert detail.get_attribute('open') is not None
     assert_margin_notes_do_not_overlap(page)

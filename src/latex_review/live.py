@@ -165,18 +165,8 @@ def build(source: ProjectSource, output: Path, revision: int = 1) -> list[str]:
     messages = [item.message for item in all_diagnostics]
     from .reading import build_reading
     reading = build_reading(project, units, revision=revision)
-    diagnostic_items = ''
-    for item in all_diagnostics:
-        severity = {'info': '信息', 'warning': '警告', 'error': '错误'}.get(item.severity, item.severity)
-        location = item.source_new or item.source_old
-        position = location.file if location and location.file else '位置未知'
-        if location and location.start_line is not None:
-            position += f':{location.start_line}'
-            if location.start_column is not None:
-                position += f':{location.start_column}'
-        diagnostic_items += ('<li data-severity="' + escape(item.severity, quote=True) + '">'
-                             + '<strong>' + escape(severity) + '</strong> · <code>'
-                             + escape(position) + '</code> · ' + escape(item.message) + '</li>')
+    from .report_diagnostics import diagnostic_rows
+    diagnostic_items = diagnostic_rows(all_diagnostics, preview.anchors(), project.review_nodes)
     header = f'''<header class="report-header">
 <div class="report-identity"><div class="report-eyebrow"><span class="report-mark">{icon('book-open-text')}</span>
 <span>论文内容预览</span><span class="report-edition">持续预览</span></div>
@@ -191,6 +181,7 @@ def build(source: ProjectSource, output: Path, revision: int = 1) -> list[str]:
 <label for="live-search">搜索当前论文</label><input type="search" id="live-search" placeholder="输入文字">
 <p id="live-search-status" role="status"></p><ol id="live-results"></ol>
 </div></details>
+<button type="button" class="open-checklist" id="open-checklist">审阅清单</button>
 <a href="#live-diagnostics">{icon('file-warning')}预览诊断 · {len(messages)}</a></div>
 <div class="live-toolbar-reading">
 {reading.translation_mode}
@@ -199,7 +190,7 @@ def build(source: ProjectSource, output: Path, revision: int = 1) -> list[str]:
 {reading.translation_status}</div></section>'''
     supplement = ('<details class="report-supplement" id="live-diagnostics"><summary>预览诊断 · '
                   + str(len(messages)) + '</summary><ul>'
-                  + (diagnostic_items or '<li>没有额外诊断。</li>') + '</ul></details>')
+                  + diagnostic_items + '</ul></details>')
     html = preview.compose(
         title='当前论文持续预览 · ' + source.entry, style=report_style(),
         head=_content_meta_from_serialized(manifest_text.encode('utf-8')), body_class='reading-view live-view',

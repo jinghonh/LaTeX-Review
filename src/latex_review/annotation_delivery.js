@@ -166,9 +166,22 @@
     if(signature(t.current_anchor)!==signature(a))t.history.push({at:now,method,anchor:copy(a)});
     t.current_anchor=copy(a);t.updated_at=now;
   }
-  function dispatch(data,e) {
+  function dispatch(data,e,withinBatch=false) {
     keys(e,['project_id','version_id','request']);
-    const r=e.request;if(['suggestion_preview','suggestion_apply'].includes(r.operation))fail('当前报告没有本机源码服务。建议已保留，无法回写源码。');const fields={create:['selection','body','author','category'],reply:['thread_id','body','author','category'],edit:['thread_id','message_id','body','category'],delete_message:['thread_id','message_id'],delete_thread:['thread_id'],resolve:['thread_id'],reopen:['thread_id'],update_metadata:['thread_id'],associate:['thread_id','selection'],reconcile:[],import:['bundle']};
+    const r=e.request;
+    if(r.operation==='batch'){
+      // All items share this IndexedDB transaction. Throwing aborts every change.
+      keys(r,['operation','expected_revision','request_id','atomic','items']);
+      if(withinBatch || r.atomic!==true || !Array.isArray(r.items) || !r.items.length || r.items.length>100)
+        fail('离线批量复核请求无效');
+      const results=r.items.map(({id,...request})=>{
+        if(!['update_metadata','resolve','reopen'].includes(request.operation))fail('离线批量操作仅支持批注复核');
+        dispatch(data,{...e,request:{...request,expected_revision:r.expected_revision}},true);
+        return {id,ok:true,thread_id:request.thread_id};
+      });
+      data.revision++;return {...view(data),results,committed:true};
+    }
+    if(['suggestion_preview','suggestion_apply','suggestions_preview','suggestions_apply'].includes(r.operation))fail('当前报告没有本机源码服务。建议已保留，无法回写源码。');const fields={create:['selection','body','author','category'],reply:['thread_id','body','author','category'],edit:['thread_id','message_id','body','category'],delete_message:['thread_id','message_id'],delete_thread:['thread_id'],resolve:['thread_id'],reopen:['thread_id'],update_metadata:['thread_id'],associate:['thread_id','selection'],reconcile:[],import:['bundle']};
     if(!Object.hasOwn(fields,r.operation))fail('未知批注操作');keys(r,['operation','expected_revision','request_id',...fields[r.operation],...(r.operation==='reply'?['reply_to']:[]),...(['create','reply'].includes(r.operation)?['suggested_replacement']:[]),...(['create','update_metadata'].includes(r.operation)?['title','tags']:[])],['operation','expected_revision',...fields[r.operation]]);
     if(e.project_id!==content.project_id||e.version_id!==content.version_id)fail('请求项目或版本不一致');
     if(r.expected_revision!==data.revision)fail('批注已被其他窗口更新。输入已保留。');
@@ -192,6 +205,7 @@
       else if(r.operation==='associate'){const a=anchor(content,r.selection);t.associations[content.version_id]={status:'manual',anchor:a,candidates:[],reason:null};associate(t,a,'manual',now);}
       else fail('未知批注操作');t.updated_at=now;
     }
+    if(withinBatch)return;
     data.revision++;return {...view(data),result};
   }
   let dbPromise;
@@ -239,7 +253,7 @@
     async read(){const s=initialSnapshot||await adapter.readStatus();initialSnapshot=null;return [content,s];},
     async update(e,progress){
       if(local)return transaction(d=>dispatch(d,e),true);
-      const slow=['suggestion_preview','suggestion_apply','import','reconcile'].includes(e.request.operation);
+      const slow=['suggestion_preview','suggestion_apply','suggestions_preview','suggestions_apply','import','reconcile'].includes(e.request.operation);
       const payload=await encodeRequest(e);
       const task=await json('api/annotations/update'+(slow?'?async=1':''),{method:'POST',headers:{'Content-Type':'application/json','X-LaTeX-Review-Token':token,'X-LaTeX-Review-Delta-Encoding':'request-bodies',...payload.headers},body:payload.body});
       if(!task.task_id)return restoreRequestBodies(task,e.request);
@@ -274,6 +288,25 @@
     clone.querySelectorAll('mjx-container,mjx-assistive-mml,style[id^=MJX],script[data-review-math-loader]').forEach(e=>e.remove());
     clone.querySelectorAll('.asset-card img[srcset]').forEach(img=>img.removeAttribute('srcset'));
     clone.querySelectorAll('script[src]').forEach(e=>{if(/mathjax/i.test(e.src)&&!/tex-chtml\.js/.test(e.src))e.remove();});
+    const filters=clone.querySelector('.search-filters');
+    if(filters?.querySelector('#section-filter'))filters.after(filters.querySelector('#section-filter'));
+    for(const bar of clone.querySelectorAll('.search-steps'))bar.before(bar.querySelector('p'));
+    window.reviewPreferences?.cleanClone(clone);
+    clone.querySelectorAll('[data-reader-private]').forEach(e=>e.remove());
+    clone.querySelector('body').classList.remove('workspace-open');
+    clone.removeAttribute('data-theme');
+    clone.removeAttribute('data-palette');
+    clone.removeAttribute('data-reader-style');
+    for(const p of Array.from(clone.style))if(p.startsWith('--reader-'))clone.style.removeProperty(p);
+    clone.querySelector('#toggle-workspace')?.setAttribute('aria-expanded','false');
+    clone.querySelectorAll('.revision-dialog,.revision-return').forEach(e=>e.remove());
+    clone.querySelectorAll('#round-summary,#quick-round,.round-label').forEach(e=>e.remove());
+    clone.querySelectorAll('.change-review-editor,.review-badge').forEach(e=>e.remove());
+    clone.querySelectorAll('.change-card').forEach(e=>{
+      delete e.dataset.round; delete e.dataset.reviewState;
+      e.hidden=false;
+    });
+    clone.querySelectorAll('.search-float,.search-steps,.search-filters,#review-checklist,#section-filter option:not(:first-child),#search-results li').forEach(e=>e.remove());
     clone.querySelectorAll('#live-sections option:not(:first-child),#live-results li').forEach(e=>e.remove());
     clone.querySelectorAll('[style]').forEach(e=>{for(const p of ['--change-left','--change-top','--margin-overflow'])e.style.removeProperty(p);});
     for(const [id,value] of [['annotation-content',api.getContent()],['annotation-backup',b]]){
@@ -375,7 +408,7 @@
     await api.refresh();
     return api.isReady();
   }
-  window.reviewAnnotationDelivery=Object.freeze({refreshText,backup,exportHTML,importBundle:async b=>{validateBundle(b);return api.update({operation:'import',bundle:b});},locate,anchor,saveDrafts});
+  window.reviewAnnotationDelivery=Object.freeze({refreshText,backup,exportHTML,validateBundle,stable,hasSourceService:()=>!local,importBundle:async b=>{validateBundle(b);return api.update({operation:'import',bundle:b});},locate,anchor,saveDrafts});
   const channel=typeof BroadcastChannel!=='undefined'?new BroadcastChannel('latex-review-annotations:'+content.project_id):null;
   if(channel){channel.onmessage=()=>{if(local)api.refresh();};const update=adapter.update;adapter.update=async (e,progress)=>{const result=await update(e,progress);channel.postMessage('updated');return result;};}
   start().catch(e=>notice.textContent=e.message+' 输入已保留。');

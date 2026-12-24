@@ -105,6 +105,10 @@ def test_sections_hierarchy_deleted_and_mobile(tmp_path, browser_page):
     page.set_viewport_size({'width': 600, 'height': 800})
     page.evaluate('() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))')
     page.wait_for_function('() => !window.reviewReadingPosition?.isResizing()')
+    # The desktop rail collapses on narrow screens so it cannot obscure the reading controls.
+    expect(page.locator('#sections-side')).to_be_hidden()
+    page.locator('#toggle-sections').click()
+    expect(page.locator('#sections-side')).to_be_visible()
     page.get_by_role('button', name='First', exact=False).click()
     page.evaluate('() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))')
     expect(page.locator('#sections-side')).to_be_hidden()

@@ -1081,6 +1081,10 @@ class Handler(BaseHTTPRequestHandler):
             parts = path.strip('/').split('/')
             if len(parts) == 5 and parts[:3] == ['api', 'v1', 'operations'] and parts[4] == 'retry':
                 return self.send(manager.retry(parts[3]), 202)
+            if path == '/api/v1/history/compare':
+                return self.send(manager.history.compare_reports(value.get('old'), value.get('new')))
+            if len(parts) == 6 and parts[:4] == ['api', 'v1', 'history', 'reports'] and parts[5] == 'rename':
+                return self.send(manager.history.rename_report(parts[4], value.get('name')))
             if len(parts) == 6 and parts[:4] == ['api', 'v1', 'history', 'reports'] and parts[5] == 'delete':
                 manager.history.delete_report(parts[4])
                 return self.send({'state': 'ready'})

@@ -97,6 +97,14 @@ def test_snapshot_opaque_csp_freezes_annotations_translations_and_keeps_reading(
                 assert page.locator('.annotation-card-actions').count() == 0
                 assert page.locator('.annotation-edit').count() == 0
                 assert page.locator('.change-review-editor').count() == 0
+                assert page.locator('#review-actions').is_hidden()
+                page.locator('#open-checklist').click()
+                page.locator('[data-group=comments]').click()
+                assert 'Frozen annotation' in page.locator('.task-list').inner_text()
+                assert page.locator('.checklist-batch').is_hidden()
+                assert page.locator('#export-tasks').is_hidden()
+                assert not page.locator('.task-row input').count()
+                page.keyboard.press('Escape')
                 assert page.locator('#review-state').is_disabled()
                 assert page.locator('#review-import').is_disabled()
                 assert page.locator('#translate-all').is_hidden()

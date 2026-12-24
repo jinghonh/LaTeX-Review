@@ -6,6 +6,7 @@ HTTP, and serve snapshot HTML with a CSP sandbox (allow-scripts, no same-origin)
 """
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
+from functools import lru_cache
 from hashlib import sha256
 from importlib.resources import files
 import json
@@ -17,7 +18,9 @@ import sqlite3
 import tempfile
 from urllib.parse import unquote, urlsplit
 from uuid import uuid4
+import zlib
 
+from . import history_compare
 from .delivery import publication_html, report_resources
 from .local_protocol import LocalError
 from .local_state import file_lock
@@ -67,6 +70,14 @@ def _safe_file(path):
     return path
 
 
+@lru_cache(maxsize=256)
+def _legacy_stats(path):
+    # Old stored reports are immutable. Cache only the two small values needed
+    # by the timeline, and never infer a comparison input from the current paper.
+    html = _safe_file(path).read_text(encoding='utf-8')
+    return history_compare.reader_stats(html)
+
+
 def _cached_results(directory, request):
     manifest = directory / 'translation-units.json'
     if not request.get('cache') or not request.get('config') or not manifest.exists():
@@ -95,6 +106,9 @@ def upgrade_snapshot_reader(html):
     readers = {
         'report_annotations.js': 'const meta = name => document.querySelector(`meta[name="latex-review-annotation-',
         'report_translation.js': "const manifest = document.getElementById('translation-units')",
+        'report_revision.js': 'window.reviewRevision = Object.freeze(',
+        'report_checklist.js': "dialog.id = 'review-checklist';",
+        'report_search.js': 'window.reviewSearch = Object.freeze(',
         'report_reader.js': "const storageStatus = document.getElementById('review-storage-status')",
         'live_reader.js': "const paper = document.querySelector('.preview-side')",
     }
@@ -279,6 +293,15 @@ class History:
         committed = False
         try:
             total = 0
+            stats, frozen = history_compare.freeze(source_html, diff)
+            if frozen:
+                # Deliberately outside the HTTP resource allowlist.
+                with (stage / history_compare.SOURCE_FILE).open('xb') as output:
+                    os.fchmod(output.fileno(), 0o600)
+                    output.write(frozen)
+                    output.flush()
+                    os.fsync(output.fileno())
+                total += len(frozen)
             targets = {'report.html': None, **resources}
             for relative, source in sorted(targets.items()):
                 target = stage / relative
@@ -302,7 +325,7 @@ class History:
             _fsync_directory(self.snapshots)
             now = _now()
             metadata = dict(report_id=report_id, paper_id=paper_id, created_at=now.isoformat(), reason=reason,
-                            bytes=total, baselines=baselines, url=f'/history/{report_id}/report.html', state='ready')
+                            bytes=total, baselines=baselines, **stats, url=f'/history/{report_id}/report.html', state='ready')
             with self._db() as db:
                 db.execute('INSERT INTO reports VALUES (?,?,?,?,?,?)',
                            (report_id, paper_id, now.timestamp(), fingerprint, json.dumps(metadata, ensure_ascii=False), json.dumps(list(targets))))
@@ -316,9 +339,56 @@ class History:
             if not committed:
                 shutil.rmtree(destination, ignore_errors=True)
 
+    def _timeline_metadata(self, row):
+        if 'comparable' not in row:
+            try:
+                row.update(_legacy_stats(self.report_file(row['report_id'], 'report.html')))
+            except (ValueError, OSError):
+                row['comparable'] = False
+        return row
+
     def reports(self) -> list:
         with self._db() as db:
-            return [json.loads(row[0]) for row in db.execute('SELECT data FROM reports ORDER BY created DESC, rowid DESC')]
+            rows = db.execute('SELECT data FROM reports ORDER BY created DESC, rowid DESC').fetchall()
+        return [self._timeline_metadata(json.loads(row[0])) for row in rows]
+
+    def rename_report(self, report_id, name):
+        if not isinstance(name, str) or len(name.strip()) > 80 or any(ord(c) < 32 for c in name):
+            raise LocalError('版本名称需为不超过 80 个字符的单行文字。')
+        with self._db() as db:
+            row = db.execute('SELECT data FROM reports WHERE id=?', (report_id,)).fetchone()
+            if not row:
+                raise LocalError('找不到该快照。', 404)
+            data = json.loads(row[0])
+            data['name'] = name.strip()
+            db.execute('UPDATE reports SET data=? WHERE id=?', (json.dumps(data, ensure_ascii=False), report_id))
+        return self._timeline_metadata(data)
+
+    def compare_reports(self, old_id, new_id):
+        if old_id == new_id:
+            raise LocalError('请选择两个不同的版本。')
+        ids = (old_id, new_id)
+        if not all(isinstance(i, str) and re.fullmatch(r'[0-9a-f]{32}', i) for i in ids):
+            raise LocalError('历史版本标识无效。')
+        with file_lock(self.root / '.capture.lock'):
+            with self._db() as db:
+                rows = [db.execute('SELECT paper, data FROM reports WHERE id=?', (i,)).fetchone() for i in ids]
+            if not all(rows):
+                raise LocalError('所选版本已被清除或不存在。', 404)
+            if rows[0][0] != rows[1][0]:
+                raise LocalError('只能比较同一篇论文的快照。')
+            if not all(json.loads(row[1]).get('comparable') for row in rows):
+                raise LocalError('所选快照没有保存可供比较的正文。')
+            try:
+                inputs = [_safe_file(self.snapshots / i / history_compare.SOURCE_FILE).read_bytes() for i in ids]
+            except (ValueError, OSError):
+                raise LocalError('快照的正文数据缺失或不可用。', 409) from None
+        try:
+            return history_compare.compare(*inputs, *ids)
+        except LocalError:
+            raise
+        except (EOFError, OSError, KeyError, TypeError, ValueError, zlib.error):
+            raise LocalError('快照的正文数据无法读取。', 409) from None
 
     def _remove_report(self, db, identifier):
         # Keep the index on a filesystem failure so a retry can find the files.

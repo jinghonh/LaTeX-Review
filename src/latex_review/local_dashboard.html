@@ -6,6 +6,7 @@
   <title>LaTeX Review · 本地论文</title>
   <style>
     /* ui.css */
+    /* local_timeline.css */
     :root { color-scheme: light; font: 14px/1.5 var(--ui); }
     :root[data-theme="dark"] {
       color-scheme: dark;
@@ -257,6 +258,35 @@
       <label class="field"><span>别名（留空使用入口文件名）</span><input id="alias-input" maxlength="120" autocomplete="off"></label>
       <p id="alias-error" class="diagnostic" role="alert"></p>
       <div class="actions"><button type="button" data-close="alias-dialog">取消</button><button type="submit" class="primary" id="alias-save">保存</button></div>
+    </form>
+  </dialog>
+  <dialog id="timeline" aria-labelledby="timeline-title">
+    <header><div><h2 id="timeline-title">版本时间线</h2><p id="timeline-paper"></p></div>
+      <button type="button" data-close="timeline">关闭</button>
+    </header>
+    <div class="timeline-controls">
+      <label class="field"><span>从</span><select id="version-from"></select></label>
+      <button type="button" id="swap-versions" title="交换版本" aria-label="交换版本">⇄</button>
+      <label class="field"><span>到</span><select id="version-to"></select></label>
+      <button type="button" class="primary" id="compare-versions">比较两版</button>
+    </div>
+    <p id="timeline-message" role="status"></p>
+    <section id="timeline-list" aria-label="历次修改"></section>
+    <section id="comparison" hidden>
+      <div class="comparison-tools">
+        <button type="button" id="back-to-timeline">← 返回时间线</button>
+        <select id="history-kind" aria-label="变更类型"><option value="">全部类型</option><option value="modified">修改</option><option value="added">新增</option><option value="removed">删除</option><option value="moved">移动</option></select>
+        <input type="search" id="history-search" aria-label="搜索两版变化" placeholder="搜索正文或章节">
+      </div>
+      <div id="comparison-list"></div>
+    </section>
+  </dialog>
+  <dialog id="version-dialog" aria-labelledby="version-title">
+    <form id="version-form">
+      <h2 id="version-title">命名版本</h2><p id="version-date"></p>
+      <label class="field"><span>版本名称（留空使用保存时间）</span><input id="version-name" maxlength="80" autocomplete="off" placeholder="例如，第一轮返修"></label>
+      <p id="version-error" class="diagnostic" role="alert"></p>
+      <div class="actions"><button type="button" data-close="version-dialog">取消</button><button type="submit" class="primary">保存</button></div>
     </form>
   </dialog>
   <dialog id="confirm-dialog" aria-labelledby="confirm-title">
@@ -591,6 +621,8 @@
       archive.disabled = edit.disabled || (!paper.archived && !canArchive(paper));
       archive.title = archive.disabled ? '请先停止此论文的全部服务。' : '';
       actions.append(edit, archive);
+      if (state.reports.some(r=>r.paper_id===paper.paper_id))
+        actions.append(button('版本时间线','timeline',{id:paper.paper_id}));
       const diff = slotOf(paper, 'diff');
       if (diff.history_error) {
         const snapshot = button('重试保存历史报告', 'snapshot', { id: paper.paper_id, kind: 'diff' });
@@ -664,6 +696,8 @@
       return result;
     }
 
+    /* local_timeline.js */
+
     function reportView(report) {
       const result = node('article', null, 'record', report.report_id);
       const head = node('div', null, 'record-head');
@@ -671,12 +705,16 @@
       const meta = node('div', null, 'record-meta');
       const reasons = { manual: '手动保存', snapshot: '手动快照', replaced: '报告替换', update: '报告更新', stop: '停止服务' };
       meta.append(node('span', `原因：${reasons[report.reason] || report.reason || '未记录'}`), node('span', `已保存 · ${bytesText(report.bytes)}`));
+      if (report.name) head.insertBefore(node('span', report.name, 'version-name'), head.lastChild);
+      if (Number.isInteger(report.changes)) meta.prepend(node('span', report.changes+' 项主变更'));
       result.append(head, meta);
       const detail = node('details', null, '', 'report-details');
       detail.append(node('summary', '报告信息与比较基线'), node('p', report.report_id, 'path'), node('pre', formatted(report.baselines)));
       result.append(detail);
       const actions = node('div', null, 'actions');
       actions.append(link('打开', `/history/${encodeURIComponent(report.report_id)}/report.html`, 'open'));
+      actions.append(button('版本时间线','timeline',{id:report.paper_id,report:report.report_id}),
+        button('命名版本','name-version',{report:report.report_id}));
       if (paperById(report.paper_id)) actions.append(button('论文详情', 'select', { id: report.paper_id }));
       const clear = button('清除', 'delete-report', { report: report.report_id }, 'danger');
       clear.disabled = state.pending.has(`delete:${report.report_id}`);
@@ -704,6 +742,7 @@
 
     function render() {
       const focused = document.activeElement;
+      timeline.refresh();
       const failures = failureItems();
       const counts = { running: 0, error: 0, stopped: 0 };
       state.papers.forEach(p => kinds.forEach(kind => {
@@ -940,6 +979,8 @@
           [...document.querySelectorAll('[data-action="select"]')].find(item => item.dataset.id === previous)?.focus({ preventScroll: true });
         } else if (action === 'logs') await loadLog(id, kind);
         else if (action === 'refresh') await refresh();
+        else if (action === 'timeline') timeline.open(id, report);
+        else if (action === 'name-version') timeline.rename(report);
         else if (action === 'delete-report') {
           state.deleting = report;
           const item = state.reports.find(r => r.report_id === report);

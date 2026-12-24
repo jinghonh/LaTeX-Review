@@ -54,6 +54,7 @@
   });
   function changed() { document.dispatchEvent(new Event('review-sections-changed')); }
   function open(value) {
+    if (value) window.reviewWorkspace?.close();
     if (value && document.body.classList.contains('directory-open')) document.getElementById('close-changes').click();
     panel.hidden = !value;
     document.body.classList.toggle('sections-open', value);
@@ -201,8 +202,15 @@
   document.querySelector('main').addEventListener('scroll', track, {passive: true});
   document.querySelectorAll('.preview-side').forEach(side => side.addEventListener('scroll', track, {passive: true}));
   toggle.addEventListener('click', () => open(panel.hidden));
+  // A docked desktop outline must not cover the reader when it becomes a drawer.
+  const narrowScreen = window.matchMedia('(max-width:1099px)');
+  narrowScreen.addEventListener('change', event => {
+    if (!event.matches) return;
+    if (!panel.hidden) open(false);
+    if (document.body.classList.contains('directory-open')) document.getElementById('toggle-changes').click();
+  });
   document.getElementById('close-sections').addEventListener('click', () => { open(false); toggle.focus(); });
-  document.addEventListener('keydown', event => { if (event.key === 'Escape' && !panel.hidden) { open(false); toggle.focus(); } });
+  document.addEventListener('keydown', event => { if (event.key === 'Escape' && !event.target.closest('dialog') && !panel.hidden) { open(false); toggle.focus(); } });
   window.reviewSections = {
     readerData: data,
     renameParagraph(oldId,newId) {
@@ -215,10 +223,11 @@
       tag.textContent = tag.textContent.replaceAll(oldId,newId);
     },
     close() { open(false); }, counts,
-    snapshot() { return {open: !panel.hidden, expanded: entries.filter(entry => entry.details?.open).map(entry => entry.node.side + '-' + entry.node.id)}; },
+    snapshot() { return {open: !panel.hidden, narrow:narrowScreen.matches,
+      expanded: entries.filter(entry => entry.details?.open).map(entry => entry.node.side + '-' + entry.node.id)}; },
     restore(saved) {
       if (Array.isArray(saved?.expanded)) entries.forEach(entry => { if (entry.details) entry.details.open = saved.expanded.includes(entry.node.side + '-' + entry.node.id); });
-      open(typeof saved?.open === 'boolean' ? saved.open : window.matchMedia('(min-width:1100px)').matches);
+      open(narrowScreen.matches ? saved?.narrow === true && saved.open : saved?.open ?? true);
     }
   };
 })();

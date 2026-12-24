@@ -430,14 +430,21 @@ def _change_cards(document: ReviewDocument, anchors: set[str], old: ParsedProjec
                 else:
                     page_links.append(f'{label}侧页码不确定：{_e(mapped.get("reason", "未知"))}')
         page_meta = f'<p class="card-pages">{" · ".join(page_links)}</p>' if page_links else ""
+        uncertain = any(loc and (loc.confidence < 1 or loc.uncertainty_reason or f'{side}-{node_id}' not in anchors)
+                        for side, loc, node_id in (('old', change.source_old, old_id), ('new', change.source_new, new_id)))
+        source = change.source_new or change.source_old
+        locator = ""
+        if source and source.file and source.start_line:
+            end = f"–{source.end_line}" if source.end_line and source.end_line != source.start_line else ""
+            locator = f"{source.file}:{source.start_line}{end}"
         cards.append(f'<article class="change-card" id="{_e(change.id)}" data-kind="{_e(change.kind)}" '
-                     f'data-categories="{_e(" ".join(categories))}">'
+                     f'data-source="{_e(locator)}" data-categories="{_e(" ".join(categories))}">'
                      f'<button type="button" class="change-jump" data-old="{_e(old_id)}" data-new="{_e(new_id)}" '
                      f'data-old-location="{_e(_location(change.source_old))}" '
                      f'data-new-location="{_e(_location(change.source_new))}">'
                      f'<span class="kind kind-{_e(change.kind)}">{_e(_KIND_LABELS.get(change.kind, change.kind))}</span> '
                      f'<strong>{_e(change.summary)}</strong></button>'
-                     f'<p class="card-meta">{badges}</p>'
+                     f'<p class="card-meta" data-uncertain="{int(uncertain)}">{badges}</p>'
                      f'{page_meta}'
                      f'<ul class="detail-list">{"".join(details)}</ul></article>')
     return "".join(cards) or '<p class="empty-list">没有检测到主变更。</p>'
@@ -449,7 +456,13 @@ def _rendering_html(rendering: dict | None, statuses: tuple | None) -> str:
     items = []
     for status in statuses:
         label = "修改前" if status.side == "old" else "修改后"
-        items.append(f'<li>{label}：{"页面预览可用" if status.pdf else "此处暂无法预览"}</li>')
+        available = bool(rendering.get(status.side))
+        warnings = rendering.get("warnings", {}).get(status.side)
+        log_checked = int(warnings is not None)
+        items.append(f'<li data-side="{_e(status.side)}" data-compile="{_e(status.status)}" data-log="{log_checked}">'
+                     f'{label}：{"页面预览可用" if available else "此处暂无法预览"}</li>')
+        for warning in warnings or ():
+            items.append(f'<li class="layout-warning" data-side="{_e(status.side)}">{label} · {_e(warning)}</li>')
     cards = []
     if rendering["comparable"]:
         pairs = rendering["pairs"]
@@ -474,13 +487,15 @@ def _rendering_html(rendering: dict | None, statuses: tuple | None) -> str:
             for change_id, mapped in rendering.get("changes", {}).items():
                 if mapped.get(side, {}).get("page") == page:
                     change_links.append(f'<a href="#{_e(change_id)}">{_e(change_id)}</a>')
-            pictures.append(f'<figure id="page-{side}-{page}"><figcaption>{label}第 {page} 页；'
+            keys = rendering.get("page_keys", {}).get(side, [])
+            key = keys[page - 1] if page <= len(keys) else ''
+            pictures.append(f'<figure id="page-{side}-{page}" data-page-key="{_e(key)}"><figcaption>{label}第 {page} 页；'
                             f'{"、".join(change_links) if change_links else "无可确定页码的结构变更"}</figcaption>'
                             f'<img src="{_e(source)}" alt="{label}第 {page} 页预览" loading="lazy"></figure>')
         if pair.get("image"):
             pictures.append(f'<figure><figcaption>视觉差异图</figcaption><img src="{_e(pair["image"])}" '
                             'alt="页面像素差异" loading="lazy"></figure>')
-        cards.append(f'<article class="page-pair"><h3>{_e(pair["kind"])}：'
+        cards.append(f'<article class="page-pair" data-kind="{_e(pair["kind"])}"><h3>{_e(pair["kind"])}：'
                      f'{pair["old"] or "—"} → {pair["new"] or "—"}</h3>' + "".join(pictures) + "</article>")
     return ('<section class="rendered-pages" aria-label="编译页面与视觉差异"><h2>编译页面与视觉差异</h2>'
             '<p>页面差异表示排版像素变化，不证明内容语义变化。</p><ul>' + "".join(items) + '</ul>'
@@ -512,26 +527,66 @@ def _report_overview(document: ReviewDocument) -> str:
 <div class="word-summary"><span class="word-summary-label">正文变更词数</span><span class="word-added">+{counts.added_words}</span><span class="word-divider">/</span><span class="word-removed">−{counts.removed_words}</span><span class="word-unit">词</span></div></div>'''
 
 
+def _revision_actions() -> str:
+    return (f'<button type="button" class="open-consistency">{icon("file-warning")}一致性检查</button>'
+            f'<button type="button" class="open-responses">{icon("message-square-text")}审稿回复</button>')
+
+
 def _report_controls(change_count: int, reading) -> str:
     return f'''<nav class="report-controls" aria-label="审阅工具">
-<div class="directory-controls">{reading.section_toggle}
-<button type="button" id="toggle-changes" aria-expanded="false" aria-controls="changes-side">{icon('list-filter')}变更目录 <span class="control-count">{change_count}</span></button></div>
+<div class="report-views"><div class="directory-controls">
+<button type="button" id="toggle-workspace" title="审阅工作台" aria-label="审阅工作台" aria-expanded="false" aria-controls="review-workspace">{icon('library')}工作台</button>
+{reading.section_toggle}
+<button type="button" id="toggle-changes" title="变更目录" aria-expanded="false" aria-controls="changes-side">{icon('list-filter')}变更目录 <span class="control-count">{change_count}</span></button></div>
 <div class="reading-options" role="group" aria-label="阅读设置">
 <label class="control-field"><span>阅读范围</span><select id="reading-mode"><option value="full">完整文档</option><option value="context">变更上下文</option></select></label>
 <label class="control-field"><span>对照方式</span><select id="layout-mode"><option value="reading">新稿阅读</option><option value="compare">双稿对照</option></select></label>
 {reading.translation_mode}
 <label class="control-field sync-option"><span>滚动方式</span><select id="scroll-mode"><option value="independent">独立滚动</option><option value="shared">共享滚动</option><option value="aligned" selected>节点对齐</option></select></label></div>
+</div>
 <div class="translation-controls" role="group" aria-label="译文操作">{reading.translation_actions}</div>
+<div id="review-actions" role="group" aria-label="连续审阅" hidden>
+<button type="button" id="review-next" disabled aria-keyshortcuts="Alt+Enter" aria-label="已审阅并下一处" title="已审阅并下一处（Alt + Enter）">已审阅{icon('arrow-down')}</button>
+<button type="button" id="pending-next" disabled aria-keyshortcuts="Alt+Shift+Enter" aria-label="待处理并下一处" title="待处理并下一处（Alt + Shift + Enter）">待处理{icon('arrow-down')}</button>
+<button type="button" id="undo-review" disabled aria-keyshortcuts="Alt+Z" aria-label="撤销审阅状态" title="撤销审阅状态（Alt + Z）">{icon('undo')}</button>
+</div>
 <div class="step-controls" role="group" aria-label="变更导航"><span id="current-change" role="status">尚未选择变更</span><div class="step-buttons"><button type="button" id="previous-change" aria-label="上一变更" title="上一处变更（Alt + ↑）">{icon('arrow-up')}上一处</button><button type="button" id="next-change" aria-label="下一变更" title="下一处变更（Alt + ↓）">下一处{icon('arrow-down')}</button></div></div>
+<details id="report-more"><summary>更多{icon('chevron-down')}</summary>
+<div class="more-panel">
+<button type="button" id="open-commands">{icon('search')}命令面板 <kbd>⇧ Ctrl / ⌘ P</kbd></button>
+<div class="place-actions">
+<button type="button" id="go-back" disabled>{icon('arrow-left')}后退</button>
+<button type="button" id="go-forward" disabled>前进{icon('arrow-left')}</button>
+</div>
+<button type="button" id="add-place">{icon('pin')}添加书签</button>
+<button type="button" id="open-places">{icon('history')}书签与阅读历史</button>
+<button type="button" id="open-inspect" class="open-inspect">{icon('library')}图表与编译页对照</button>
+<button type="button" id="open-preflight" class="open-preflight">{icon('list-filter')}提交前检查</button>
+<button type="button" id="open-team" class="open-team">{icon('message-square-text')}协作审阅</button>
+<button type="button" id="open-assist" class="open-assist">{icon('book-open-text')}AI 辅助审阅</button>
+<button type="button" id="open-backup" class="open-backup">{icon('download')}项目备份与恢复</button>
+<button type="button" id="open-preferences">{icon('sun')}阅读偏好与快捷键</button>
+<button type="button" class="open-checklist">{icon('list-filter')}审阅清单</button>
+{_revision_actions()}
+<button type="button" id="open-search">{icon('search')}搜索 · Ctrl / ⌘ K</button>
+<button type="button" id="focus-reading" aria-pressed="false">{icon('book-open')}<span>专注阅读</span></button>
+<div id="more-translation" class="translation-actions"></div>
+<div class="review-keys"><span>上一处 / 下一处</span><kbd>Alt + ↑ / ↓</kbd>
+<span>已审阅并下一处</span><kbd>Alt + Enter</kbd>
+<span>待处理并下一处</span><kbd>Alt + Shift + Enter</kbd>
+<span>撤销审阅状态</span><kbd>Alt + Z</kbd></div>
+</div></details>
+<button type="button" id="exit-focus" hidden>退出专注</button>
 {reading.translation_status}
-</nav>'''
+</nav>
+<span id="review-feedback" role="status" aria-live="polite"></span>'''
 
 
 def _report_html(document: ReviewDocument, preview: PreviewResult, old: ParsedProject,
                  new: ParsedProject, editor_template: str | None,
                  pairs: tuple[tuple[str, str], ...], *, rendering: dict | None = None,
                  statuses: tuple | None = None, translation_units: list[dict] | None = None,
-                 head: str = "") -> str:
+                 head: str = "", project_id: str = "", diff_hash: str = "") -> str:
     counts = document.summary
     category_counts = " · ".join(f"{_CATEGORY_LABELS.get(key, key)} {value}" for key, value in counts.category_hits.items())
     anchors = preview.anchors()
@@ -547,13 +602,15 @@ def _report_html(document: ReviewDocument, preview: PreviewResult, old: ParsedPr
         "nodes": [[asdict(node) for node in project.review_nodes] for project in (old, new)],
     }
     fingerprint = sha256(json.dumps(fingerprint_data, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
-    reading = build_reading(new, units, old=old, pairs=pairs, fingerprint=fingerprint)
-    severity_labels = {"error": "错误", "warning": "提醒", "info": "说明"}
-    diagnostics_html = "".join(
-        f'<li><strong>{_e(severity_labels.get(item.severity, item.severity))}</strong> · {_e(item.message)}</li>'
-        for item in document.diagnostics) or '<li>没有额外诊断。</li>'
+    from .review_rounds import round_data
+    rounds = round_data(document, pairs, new, fingerprint_data['dependencies'], project_id, fingerprint, diff_hash)
+    fingerprint = sha256((project_id + fingerprint).encode()).hexdigest()
+    reading = build_reading(new, units, old=old, pairs=pairs, fingerprint=fingerprint, rounds=rounds)
+    from .report_diagnostics import diagnostic_rows
+    diagnostics_html = diagnostic_rows(document.diagnostics, anchors, document.nodes_new, document.nodes_old,
+                                       document.changes)
     return preview.compose(
-        title='论文修改审阅 · ' + document.entry, style='\n' + report_style() + '\n',
+        title='论文修改审阅 · ' + document.entry, style='\n' + report_style(revision=True) + '\n',
         body_class='reading-view', head=head,
         before_main=f'''<header class="report-header">
 {_report_overview(document)}
@@ -567,11 +624,13 @@ def _report_html(document: ReviewDocument, preview: PreviewResult, old: ParsedPr
 {_report_controls(counts.changes, reading)}
 {reading.section_directory}
 <section class="reader-tools" aria-label="搜索与审阅记录">
+<button type="button" id="open-checklist" class="open-checklist">{icon('list-filter')}审阅清单</button>
+<div class="revision-actions">{_revision_actions()}</div>
 <details id="reader-tools"><summary>{icon('search')}搜索与审阅记录 <span id="review-progress" role="status"></span>{icon('chevron-down')}</summary>
 <div class="reader-grid">
 <div class="reader-search"><label for="report-search">搜索两版全文、引用键和已有译文</label>
-<input type="search" id="report-search" placeholder="输入文字或引用键">
-<label for="section-filter">章节</label><select id="section-filter"><option value="all">全部章节</option></select>
+<input type="search" id="report-search" placeholder="输入文字或引用键  ·  Ctrl / ⌘ K">
+<select id="section-filter"><option value="all">全部章节</option></select>
 <p id="search-status" role="status">输入文字，或选择章节。</p><ol id="search-results"></ol></div>
 <div class="reader-review"><label for="review-filter">审阅筛选</label><select id="review-filter"><option value="all">全部状态</option><option value="unreviewed">未审阅</option><option value="reviewed">已审阅</option><option value="pending">待处理</option></select>
 <p id="review-current">先选择一项主变更。</p>
@@ -588,7 +647,7 @@ def _report_html(document: ReviewDocument, preview: PreviewResult, old: ParsedPr
         after_main=f'''<details class="report-supplement"><summary>报告诊断 <span>{len(document.diagnostics)} 条诊断</span></summary>
 <ul>{diagnostics_html}</ul>
 </details>
-{('<details class="report-supplement" id="compiled-pages"><summary>编译页面与视觉差异</summary>' + _rendering_html(rendering, statuses) + '</details>') if rendering is not None and statuses is not None else ''}
+{('<details class="report-supplement" id="compiled-pages"><summary>编译页面与视觉差异</summary><button type="button" class="open-inspect" data-pages>打开编译页对照</button>' + _rendering_html(rendering, statuses) + '</details>') if rendering is not None and statuses is not None else ''}
 ''',
         scripts_before_math=reading.scripts)
 
@@ -698,7 +757,8 @@ def write_report(old: ParsedProject, new: ParsedProject, comparison: ComparisonR
     diff_json = dumps(document)
     html = _report_html(document, preview, old, new, editor_url_template, pairs,
                         rendering=rendering, statuses=statuses, translation_units=units,
-                        head=content_meta(annotation_content))
+                        head=content_meta(annotation_content), project_id=annotation_content['project_id'],
+                        diff_hash=sha256(diff_json.encode('utf-8')).hexdigest())
     from .delivery import local_report_html, publication_html
     html = local_report_html(html)
     _write_managed(directory, Path("diff.json"), content=diff_json.encode("utf-8"))

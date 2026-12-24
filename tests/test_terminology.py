@@ -55,6 +55,8 @@ def test_edit_audit_and_local_repair(tmp_path, translation_report, provider, iso
             session = server.translation
             _wait(lambda: len(session.results) == len(session.keys))
             count = len(calls)
+            if not live:
+                page.click('#report-more > summary')
             page.click('#translation-terms')
             page.click('[data-action=extract]')
             page.fill('[aria-label=中文译法]', '专业译名')
@@ -63,6 +65,8 @@ def test_edit_audit_and_local_repair(tmp_path, translation_report, provider, iso
             page.click('[data-action=repair]')
             _wait(lambda: len(calls) == count + 1 and session.glossary('list', {})['report'][0]['hits'] == 1)
             assert len(calls) == count + 1
+            if not live:
+                page.click('#report-more > summary')
             page.click('#translation-terms')
             page.get_by_text('1 / 1', exact=True).first.wait_for()
             assert page.input_value('[aria-label=中文译法]') == '专业译名'

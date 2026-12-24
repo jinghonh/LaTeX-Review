@@ -32,9 +32,12 @@ class ComparisonResult:
     token_changes: Mapping[str, tuple[TokenEdit, ...]]
 
 
-def _figure_fingerprints(project: ParsedProject, node: ParsedNode | None) -> dict[str, tuple[str, str]]:
+def _figure_fingerprints(project: ParsedProject, node: ParsedNode | None,
+                         digests: dict[str, str] | None = None) -> dict[str, tuple[str, str]]:
     if node is None:
         return {}
+    if project.frozen_graphics is not None:
+        return project.frozen_graphics.get(node.review.id, {})
     result = {}
     root = project.expanded.source.root.resolve()
     for asset in node.assets:
@@ -47,6 +50,10 @@ def _figure_fingerprints(project: ParsedProject, node: ParsedNode | None) -> dic
         if len(candidates) != 1:
             continue
         relative = candidates.pop()
+        if digests is not None:
+            if relative in digests:
+                result[asset] = (relative, digests[relative])
+            continue
         path = (root / relative).resolve()
         if not path.is_relative_to(root):
             continue

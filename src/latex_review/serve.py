@@ -142,7 +142,11 @@ class ReportHandler(SimpleHTTPRequestHandler):
         if not self._local_request():
             return
         manager = self.server.translation
-        if path == "/api/translation/status":
+        if path == "/api/translation/review-status":
+            from .assistance import destination
+            target = destination(manager.config) if manager else {}
+            self._json({"enabled": bool(manager), "token": self.server.translation_token, **target})
+        elif path == "/api/translation/status":
             value = manager.snapshot() if manager else {"enabled": False, "states": {}, "results": {},
                 "message": "请在全局或项目配置中设置 [translation] 的接口地址和模型，然后重新启动本机预览服务。"}
             value["token"] = self.server.translation_token
@@ -217,6 +221,9 @@ class ReportHandler(SimpleHTTPRequestHandler):
                     return self._json({**replacement.snapshot(), "terminology": True})
             if manager is None:
                 return self._json({"message": "尚未配置翻译接口，请配置后重新启动服务"}, 400)
+            if path == "/api/translation/review":
+                from .assistance import review
+                return self._json(review(manager.config, body))
             if path == "/api/translation/terms":
                 try:
                     return self._json(manager.glossary(body.get("action"), body))

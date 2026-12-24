@@ -28,7 +28,7 @@ latex-review-record-acceptance = "latex_review.agent_tools:acceptance_main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-latex_review = ["schemas/*.json", "report_interaction.js", "report_annotations.js", "annotation_delivery.js", "annotation_codec.js", "report_reader.js", "report_references.js", "report_search.js", "report_sections.js", "report_translation.js", "ui.css", "report.css", "live_reader.js", "local_dashboard.html", "local_report.html", "math_render.js", "reading_position.js"]
+latex_review = ["schemas/*.json", "report_interaction.js", "report_annotations.js", "annotation_delivery.js", "annotation_codec.js", "report_reader.js", "report_rounds.js", "report_references.js", "report_search.js", "report_checklist.js", "report_revision.js", "report_consistency.js", "report_evidence.js", "report_responses.js", "report_links.js", "report_archive.js", "report_backup.js", "report_team_data.js", "report_team.js", "report_assist.js", "collaboration.css", "report_patch.js", "report_inspect.js", "report_preflight.js", "inspection.css", "revision.css", "report_workspace.js", "report_places.js", "report_preferences.js", "workspace.css", "report_sections.js", "report_translation.js", "ui.css", "report.css", "live_reader.js", "local_dashboard.html", "local_timeline.js", "local_timeline.css", "local_report.html", "math_render.js", "reading_position.js"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

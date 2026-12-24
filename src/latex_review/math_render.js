@@ -160,7 +160,7 @@
   window.reviewMath=Object.freeze({complete,enqueue,prioritize,ensureEngine});
   const originalPrint=window.print.bind(window);
   window.print=async()=>{await complete();originalPrint();};
-  document.addEventListener('keydown',event=>{if((event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='p'){event.preventDefault();window.print().catch(e=>{status.textContent=e.message;});}},true);
+  document.addEventListener('keydown',event=>{if(!event.defaultPrevented&&!event.shiftKey&&!event.altKey&&(event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='p'){event.preventDefault();window.print().catch(e=>{status.textContent=e.message;});}},true);
   window.addEventListener('beforeprint',()=>{if(running||pending(true).length){status.textContent='公式排版尚未完成；未完成公式保留原文。';status.dataset.state='printing-source';const warning=document.createElement('p');warning.className='review-print-warning';warning.textContent=status.textContent;document.body.prepend(warning);}});
   window.addEventListener('afterprint',()=>document.querySelectorAll('.review-print-warning').forEach(node=>node.remove()));
 })(/* deferred MathJax URL */);

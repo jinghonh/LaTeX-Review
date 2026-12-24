@@ -177,7 +177,7 @@ Python 公开入口：
 | `session.export()` | 导出含删除记录、历史及正文版本的备份 |
 | `validate_bundle(content, bundle=None)` | 校验携带的备份，不读写项目文件 |
 
-`session.execute` 对 `suggestion_apply` 成功提交的结果返回 `result.source_changed`；是否重建报告由调用方决定（`report_rebuild.execute_on_report`）。
+`session.execute` 对 `suggestion_apply` 和 `suggestions_apply` 成功提交的结果返回 `result.source_changed`。是否重建报告由调用方决定（`report_rebuild.execute_on_report`）。
 
 修改操作字段如下。每个操作都必须包含 `operation` 和 `expected_revision`。
 接口拒绝未知或多余字段。
@@ -195,6 +195,12 @@ Python 公开入口：
 | `import` | `bundle` |
 | `batch` | `request_id`, `items`；可选 `atomic`, `dry_run` |
 | `suggestion_preview`, `suggestion_apply` | `thread_id`, `message_id` |
+| `suggestions_preview` | `items` |
+| `suggestions_apply` | `items`, `preview_id` |
+
+批量源码建议的 `items` 为 1 至 100 个互不重复的 `{thread_id, message_id}`。预览保留修订号和文件内容，`result` 返回 `files`、`count`、`diff`、`preview_id` 和 `source_changed=false`。提交时使用相同的建议顺序、修订号和预览标识。服务会重新校验版本、文件内容、可写范围与重叠情况，按原文件区间合并修改。成功后只增加一次批注修订号，所选建议标为已应用，线程解决状态不变。
+
+每个文件单独原子替换。后续写入或批注保存失败时，系统尝试恢复已写文件，跳过又被外部编辑过的文件。跨文件操作无法保证进程异常退出时全部回滚。只读项目拒绝写入，浏览器本地存储模式不提供源码读写。
 
 `create` 可携带 `title`、`tags`。`update_metadata` 只更新提供的字段，并更新线程时间及共享修订号。
 标题最多 512 字节；空标题恢复首行备用标题。标签最多 32 个，每个最多 128 字节；标签不可重复。

@@ -42,7 +42,7 @@ def _cited_entries(project: ParsedProject) -> dict:
 
 def build_reading(new: ParsedProject, units: list[dict], *, old: ParsedProject | None = None,
                   pairs: tuple[tuple[str, str], ...] = (), fingerprint: str = '',
-                  revision: int = 1) -> ReadingFeatures:
+                  revision: int = 1, rounds: dict | None = None) -> ReadingFeatures:
     live = old is None
     projects = [('new', new)] if live else [('old', old), ('new', new)]
     nodes = [{'side': side, 'id': node.review.id, 'type': node.review.type,
@@ -50,6 +50,23 @@ def build_reading(new: ParsedProject, units: list[dict], *, old: ParsedProject |
               'citations': list(node.citations)}
              for side, project in projects for node in project.nodes]
     reader_data = {'nodes': nodes, 'live': True} if live else {'nodes': nodes, 'fingerprint': fingerprint}
+    if rounds:
+        reader_data['rounds'] = rounds
+        from .review_rounds import bookmark_signatures
+        for side, project in projects:
+            signatures = bookmark_signatures(project, rounds.get('graphics', {}) if side == 'new' else {})
+            for entry in nodes:
+                if entry['side'] == side and entry['id'] in signatures:
+                    entry['bookmark'] = signatures[entry['id']]
+        # Supplemental structure only. Raw manuscript text stays in diff.json.
+        for entry, node in zip(nodes, old.nodes):
+            if node.labels:
+                entry['labels'] = list(node.labels)
+        for entry, node in zip(nodes[len(old.nodes):], new.nodes):
+            entry['offset'] = node.expanded_start
+            for key in ('labels', 'assets', 'references'):
+                if values := getattr(node, key):
+                    entry[key] = list(values)
     data = (_data('reader-data', reader_data)
             + _data('translation-units', [{k: v for k, v in unit.items() if k != 'sentences'} for unit in units])
             + _data('translation-results', {}))
@@ -61,11 +78,20 @@ def build_reading(new: ParsedProject, units: list[dict], *, old: ParsedProject |
         pair_data = json.dumps(pairs, ensure_ascii=False).replace('<', '\\u003c')
         scripts = (data + '<script>window.reviewNodePairs=' + pair_data + ';</script>'
                    + _script('report_interaction.js') + _script('report_sections.js')
-                   + _script('report_search.js') + _script('report_reader.js')
+                   + _script('report_search.js') + _script('report_rounds.js') + _script('report_reader.js')
                    + _script('report_translation.js') + _script('report_annotations.js')
                    + _script('annotation_delivery.js'))
     scripts += _data('reference-data', {side: _cited_entries(project) for side, project in projects})
-    scripts += _script('report_references.js')
+    scripts += _script('report_references.js') + _script('report_checklist.js') + _script('report_patch.js')
+    if not live:
+        scripts += (_script('report_revision.js') + _script('report_consistency.js')
+                    + _script('report_evidence.js') + _script('report_responses.js')
+                    + _script('report_places.js') + _script('report_preferences.js')
+                    + _script('report_links.js') + _script('report_archive.js')
+                    + _script('report_team_data.js') + _script('report_team.js') + _script('report_assist.js')
+                    + _script('report_backup.js') + _script('report_inspect.js')
+                    + _script('report_preflight.js')
+                    + _script('report_workspace.js'))
     options = [('bilingual', '英中对照'), ('original', '英文原文')]
     if not live:
         options.reverse()
@@ -81,7 +107,7 @@ def build_reading(new: ParsedProject, units: list[dict], *, old: ParsedProject |
     status = f'<{status_tag} id="translation-status" role="status">' + (
         '按需翻译标题、摘要、正文和图注；表格和参考文献保留原文。' if live else
         '点击后翻译变更段落、标题和图注；表格暂不翻译。') + f'</{status_tag}>'
-    toggle = '<button type="button" id="toggle-sections" aria-expanded="false" aria-controls="sections-side">' + icon('list-tree') + '章节</button>'
+    toggle = '<button type="button" id="toggle-sections" title="章节目录" aria-expanded="false" aria-controls="sections-side">' + icon('list-tree') + '章节</button>'
     directory = ('<nav id="sections-side" aria-label="章节目录" hidden><div class="directory-heading">'
                  + icon('list-tree') + '<h2>章节目录</h2><button type="button" id="close-sections">收起</button></div>'
                  + ('' if live else '<p class="section-legend">变更总数 · 未审阅</p>')

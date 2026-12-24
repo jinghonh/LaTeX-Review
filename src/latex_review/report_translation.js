@@ -27,6 +27,23 @@
   const live = document.body.classList.contains('live-view');
   const published = document.querySelector('meta[name="latex-review-publication"]')?.content === 'static';
   const localService = !readonly && !published && location.protocol === 'http:' && location.hostname === '127.0.0.1';
+  const more = document.getElementById('more-translation');
+  const toolbar = document.querySelector('.report-controls');
+  if (more) {
+    more.append(exportButton);
+    if (!localService && !readonly) status.textContent = '使用本机预览服务可翻译变更和导出译文。';
+  }
+  function positionTranslation(configured) {
+    if (!more || readonly) return;
+    if (configured) {
+      if (more.contains(all)) cancel.before(all);
+      if (more.contains(status)) toolbar.append(status);
+    } else {
+      more.prepend(all);
+      more.append(status);
+    }
+  }
+  positionTranslation(false);
   const labels = {pending: '等待翻译', running: '正在翻译', ready: '译文已完成', failed: '翻译失败，可重试', cancelled: '已停止，可重试', blocked: '此段无法翻译'};
   let pinnedSentence = '', hoveredSentence = '';
   const sentenceCopies = new Map();
@@ -109,6 +126,7 @@
   });
 
   function showStatus(message) {
+    if (more?.contains(status)) toolbar.append(status);
     status.textContent = message;
     status.hidden = false;
   }
@@ -268,6 +286,8 @@
       method: 'POST', headers: {'Content-Type': 'application/json', 'X-LaTeX-Review-Token': token},
       body: JSON.stringify(body)
     });
+    if (!response.headers.get('content-type')?.includes('application/json'))
+      throw new Error('翻译服务不可用，请通过本机预览服务打开报告。');
     const data = await response.json();
     if (!response.ok) throw new Error(data.message || '本机翻译服务请求失败');
     if (data.token) token = data.token;
@@ -522,6 +542,7 @@
     document.getElementById('translation-results').textContent=JSON.stringify(incoming);
     results = incoming; states = {...blockedStates, ...(data.states || {})};
     available = Boolean(data.enabled) && data.available !== false;
+    positionTranslation(data.enabled);
     active = Object.values(states).some(state => ['pending', 'running'].includes(state.state));
     const count = Object.keys(results).length;
     const failed = Object.values(states).filter(state => state.state === 'failed').length;

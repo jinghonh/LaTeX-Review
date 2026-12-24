@@ -16,7 +16,7 @@
       if(n.nodeType===3) { for(let i=0;i<n.data.length;i++) raw.push({c:n.data[i],a:[n,i],b:[n,i+1]}); }
       else if(n.nodeType===1 && n.hasAttribute('data-annotation-latex')) {
         const p=n.parentNode,i=Array.prototype.indexOf.call(p.childNodes,n); raw.push({c:'\ufffc',a:[p,i],b:[p,i+1],atom:n});
-      } else if(!n.classList?.contains('annotation-card')&&!n.classList?.contains('annotation-mark')&&!n.classList?.contains('structure-number')) for(const child of n.childNodes) walk(child);
+      } else if(!n.hasAttribute?.('data-reader-private')&&!n.classList?.contains('annotation-card')&&!n.classList?.contains('annotation-mark')&&!n.classList?.contains('structure-number')) for(const child of n.childNodes) walk(child);
     }
     walk(root);
     const entries=[];
@@ -72,13 +72,13 @@
   heading.append(el('h2','批注'),button('关闭',()=>{remember();panel.open=false;}));panel.append(heading);
   const all=button('全部批注',()=>{scope=null;render();});panel.append(all);
   panel.addEventListener('toggle',()=>{if(!panel.open)active=null;paintActive();document.body.classList.toggle('annotation-panel-open',panel.open);document.dispatchEvent(new CustomEvent('annotation-layout'));});
-  document.addEventListener('keydown',e=>{if(e.key==='Escape'&&panel.open){remember();panel.open=false;}});
+  document.addEventListener('keydown',e=>{if(e.key==='Escape'&&panel.open&&!e.target.closest('dialog')){remember();panel.open=false;}});
   const status=el('p','正在读取批注。'); status.id='annotation-status'; status.setAttribute('role','status'); panel.append(status);
   const filters=el('div',null,'annotation-filters');
   const sort=select([['position','正文位置'],['created_at','创建时间'],['updated_at','更新时间']]);
   const identity=select([['','全部作者'],['user','用户'],['agent','智能体']]);
   const category=select([['','全部分类'],...categories]);
-  const resolved=select([['','全部状态'],['false','未解决'],['true','已解决']]);
+  const resolved=select([['','全部状态'],['false','未解决'],['review','待复核'],['changed','正文有变化'],['true','已解决']]);
   const location=select([['','全部定位'],['exact','精确定位'],['auto_migrated','自动迁移'],['manual','手动关联'],['needs_relocation','待重新定位']]);
   const search=el('input'); search.type='search'; search.placeholder='搜索批注、作者与原文'; search.setAttribute('aria-label','搜索批注');
   [sort,identity,category,resolved,location].forEach((s,i)=>s.setAttribute('aria-label',['批注排序','作者身份','批注分类','解决状态','定位状态'][i]));
@@ -95,6 +95,21 @@
   let relocation=null;
   const layoutCards=[];
   const toolbar=el('div',null,'annotation-toolbar'); toolbar.hidden=true; toolbar.append(button('批注',()=>{ toolbar.hidden=true; openComposer('create',null,pending); })); document.body.append(toolbar);
+  function placeToolbar(rect) {
+    const below=rect.bottom+6, height=toolbar.offsetHeight;
+    toolbar.style.top=Math.max(4,below+height<innerHeight?below:rect.top-height-6)+'px';
+    toolbar.style.left=Math.max(4,Math.min(innerWidth-toolbar.offsetWidth-8,rect.left))+'px';
+  }
+  if(!readonly)document.addEventListener('review-links-ready',()=>{
+    toolbar.append(button('检查选文',()=>{
+      toolbar.hidden=true;
+      window.reviewAssist.open({passage:{id:window.reviewAnnotations.nodeId(pending),text:pending.quote}});
+    }));
+    toolbar.append(button('关联审稿意见',()=>{
+      toolbar.hidden=true;
+      window.reviewLinks.select(window.reviewAnnotations.nodeId(pending),pending.quote);
+    }));
+  },{once:true});
   const editor=el('section',null,'annotation-editor'); editor.hidden=true; editor.setAttribute('aria-label','编辑批注');
   const name=el('input'); name.placeholder='显示名称'; name.value='审阅者';try{if(!readonly)name.value=localStorage.getItem('latex-review-author-name')||name.value;}catch(_){} name.setAttribute('aria-label','显示名称');
   const author=select([['user','用户'],['agent','智能体']]); author.setAttribute('aria-label','作者身份');
@@ -154,6 +169,7 @@
       await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
       if(generation===readGeneration)ready=true;
     } catch(e) {if(generation!==readGeneration) return; status.textContent=window.location.protocol==='file:'?'批注需要本机预览接口。请使用 latex-review-preview 打开报告。':e.message;}
+    finally { document.dispatchEvent(new Event('review-annotations-updated')); }
   }
   let polling=false;
   async function pollUpdates(revision) {
@@ -252,25 +268,118 @@
     try {
       check(content,snapshot); ++readGeneration;
       const envelope={project_id:content.project_id,version_id:content.version_id,request:{...request,request_id:request.request_id||crypto.randomUUID(),expected_revision:snapshot.revision}};
-      if(['suggestion_preview','suggestion_apply','import','reconcile'].includes(request.operation))delete envelope.request.request_id;
+      const sourceBatch=['suggestions_preview','suggestions_apply'].includes(request.operation);
+      if(sourceBatch && request.expected_revision!==snapshot.revision)throw Error('批注已变化，请重新选择并预览。');
+      if(sourceBatch || ['suggestion_preview','suggestion_apply','import','reconcile'].includes(request.operation))delete envelope.request.request_id;
       const s=await adapter.update(envelope,showProgress);
       check(content,s);
+      if(request.operation==='suggestions_preview'){
+        status.textContent='已预览合并差异，未修改源码。';
+        return s.result;
+      }
       if(s.dry_run){status.textContent='批注预检已完成。';return s.results.every(r=>r.ok);}
       if(!Array.isArray(s.threads)){await refresh();status.textContent='已核对原提交收据。';return Boolean(s.committed);}
       const changed=acceptSnapshot(s);
       if(request.operation==='create'){scope=null;if(editing)active=s.result?.thread_id||s.threads.at(-1)?.id;}
       render(changed); if(s.result?.source_changed&&s.result?.rebuild?.status==='updated')setTimeout(()=>{if(window.reviewAnnotationDelivery?.saveDrafts()!==false)window.location.reload();},800); status.textContent=s.result?.source_changed?'源码已修改。'+(s.result?.rebuild?.message||'报告更新状态请检查服务反馈。'):'批注已保存。';
+      if(sourceBatch)return s.result;
       if(request.operation==='batch'){const failed=s.results.filter(r=>!r.ok);status.textContent=failed.length?`批量提交：${s.results.length-failed.length} 条成功，${failed.length} 条失败。`:'批注已保存。';return s.committed;}
       return true;
     } catch(e) { await refresh(); recheck.hidden=false;status.textContent=e.message+' 输入已保留。请检查后重新保存。'; return false; }
     finally {busy=false;save.disabled=false;}
+  }
+  const reviewTag='待复核';
+  function reviewInfo(t) {
+    const a=t.association.anchor, original=t.original_anchor;
+    const selectionChanged=a && a.quote!==original.quote;
+    const changed=!!(selectionChanged || t.association.container?.selection_deleted ||
+      (a && original.unit_text!=null && original.unit_text!==a.unit_text));
+    const suggestions=t.messages.filter(m=>!m.deleted_at && m.suggested_replacement);
+    return {changed, tagged:!t.resolved && !!t.tags?.includes(reviewTag),
+      applied:suggestions.some(m=>m.suggested_replacement.status==='applied'),
+      pending:suggestions.filter(m=>m.suggested_replacement.status==='pending')};
+  }
+  function reviewThreads(threads, action) {
+    if (readonly || !ready || busy || !threads.length || threads.some(t=>!snapshot.threads.includes(t))) {
+      status.textContent='批注已更新或正在加载，请重新核对。';
+      return false;
+    }
+    const items=[];
+    for(const t of threads) {
+      const tags=t.tags||[], mark=action==='mark';
+      if(tags.includes(reviewTag)!==mark)
+        items.push({operation:'update_metadata',thread_id:t.id,tags:mark?[...tags,reviewTag]:tags.filter(tag=>tag!==reviewTag)});
+      if(action==='resolve' || action==='reopen')items.push({operation:action,thread_id:t.id});
+    }
+    if(!items.length)return true;
+    if(items.length===1)return update(items[0]);
+    return update({operation:'batch',atomic:true,items:items.map((item,i)=>({...item,id:String(i+1)}))});
+  }
+  function comparison(t, info) {
+    const box=el('details',null,'annotation-review');
+    box.append(el('summary','复核正文'));
+    const a=t.association.anchor, original=t.original_anchor;
+    box.append(el('strong','批注选区'),el('p',original.quote));
+    if(!a) {
+      const unit=t.association.container && content.units.find(u=>u.id===t.association.container.unit_id);
+      box.append(el('strong',unit?'当前所属内容':'当前正文'),el('p',unit?.text||'无法确定选区，请手动核对。'));
+      return box;
+    }
+    const before=original.unit_text, after=a.unit_text;
+    const context=before!=null && before!==after && original.quote===a.quote;
+    const left=Array.from(context?before:original.quote),right=Array.from(context?after:a.quote);
+    if(!info.changed) {
+      box.append(el('strong','当前正文'),el('p',a.kind==='text'?after:a.quote));
+      return box;
+    }
+    // A bounded comparison of the changed span without splitting surrogate pairs.
+    let start=0,end=0;
+    while(start<left.length && left[start]===right[start])start++;
+    while(end<Math.min(left.length,right.length)-start && left.at(-end-1)===right.at(-end-1))end++;
+    const withinWord=(text,i)=>i>0 && i<text.length && /[A-Za-z0-9]/.test(text[i-1]) && /[A-Za-z0-9]/.test(text[i]);
+    while(withinWord(left,start)||withinWord(right,start))start--;
+    while(withinWord(left,left.length-end)||withinWord(right,right.length-end))end--;
+    function excerpt(label,text,tag) {
+      const line=el('p');
+      line.append(text.slice(0,start).join(''),el(tag,text.slice(start,text.length-end).join('')),
+        text.slice(text.length-end).join(''));
+      box.append(el('strong',label),line);
+    }
+    if(!context)box.querySelectorAll('strong,p').forEach(node=>node.remove());
+    excerpt(context?'批注时正文':'批注选区',left,'del');
+    excerpt(context?'当前正文':'当前选区',right,'ins');
+    if(!context && a.kind==='text' && after!==a.quote)box.append(el('strong','当前正文'),el('p',after));
+    return box;
+  }
+  function reveal(id, suggestion=false) {
+    const t=snapshot.threads.find(t=>t.id===id);
+    if(!t)return;
+    scope=null;
+    if(!filtered().includes(t)){
+      identity.value=category.value=location.value=search.value='';
+      resolved.value=t.resolved?'true':'false';
+    }
+    const a=t.association.anchor||t.association.container;
+    const node=a && rootFor(a)?.closest('.review-node');
+    if(node)window.reviewNavigation?.node('new',node.dataset.nodeId);
+    focus(t);
+    const card=renderedCards.get(id);
+    const detail=suggestion ? card?.querySelector('.annotation-suggestion[data-pending]') : card?.querySelector('.annotation-review');
+    if(detail){
+      detail.open=true;
+      detail.querySelector('summary').focus({preventScroll:true});
+      const target=card.offsetHeight<=unlocated.clientHeight?card:detail;
+      target.scrollIntoView({block:'nearest'});
+    }
   }
   let filteredCache=null,filteredKey=null;
   function filtered(changed=null) {
     const q=search.value.toLowerCase(),key=JSON.stringify([scope,identity.value,category.value,resolved.value,location.value,q,sort.value]);
     const matches=t=>{
       const m=t.messages.filter(x=>!x.deleted_at),a=t.association;
-      return (!scope||scope.includes(t.id))&&(!identity.value||m.some(x=>x.author.type===identity.value))&&(!category.value||m.some(x=>x.category===category.value))&&(!resolved.value||String(t.resolved)===resolved.value)&&(!location.value||a.status===location.value)&&(!q||[t.original_anchor.quote,a.anchor?.quote,...m.flatMap(x=>[x.body,x.author.name])].join(' ').toLowerCase().includes(q));
+      const statusMatch=resolved.value==='review'?reviewInfo(t).tagged:
+        resolved.value==='changed'?reviewInfo(t).changed:!resolved.value||String(t.resolved)===resolved.value;
+      return (!scope||scope.includes(t.id))&&(!identity.value||m.some(x=>x.author.type===identity.value))&&(!category.value||m.some(x=>x.category===category.value))&&statusMatch&&(!location.value||a.status===location.value)&&(!q||[t.original_anchor.quote,a.anchor?.quote,...m.flatMap(x=>[x.body,x.author.name])].join(' ').toLowerCase().includes(q));
     };
     const compare=(a,b)=>sort.value==='position'?((a.association.anchor?.order??1e12)-(b.association.anchor?.order??1e12)||(a.association.anchor?.start??0)-(b.association.anchor?.start??0)||a.created_at.localeCompare(b.created_at)):a[sort.value].localeCompare(b[sort.value]);
     if(changed&&filteredCache&&filteredKey===key){
@@ -368,6 +477,10 @@
     const title=el('summary'),tags=el('div',null,'annotation-card-tags');
     title.append(rootMessage?authorLine(rootMessage):el('span','空批注','annotation-author-name'));
     tags.append(el('span',t.resolved?'已解决':'未解决','annotation-tag annotation-status-tag'+(t.resolved?' is-resolved':'')));
+    const info=reviewInfo(t);
+    if(info.tagged)tags.append(el('span','待复核','annotation-tag review-tag'));
+    if(info.changed)tags.append(el('span','正文有变化','annotation-tag review-tag'));
+    if(!t.resolved&&info.applied)tags.append(el('span','建议已应用','annotation-tag review-tag'));
     if(rootMessage)tags.append(el('span',categories.find(x=>x[0]===rootMessage.category)?.[1]||rootMessage.category,'annotation-tag annotation-category-tag'));
     title.append(tags,el('span',rootMessage?.body||'空批注','annotation-card-preview'));
     if(replies.length)title.append(el('span',`${replies.length} 条回复`,'annotation-card-reply-count'));
@@ -378,6 +491,7 @@
       if(!readonly)d.append(button('手动重新关联',()=>{relocation=t;status.textContent='请选择当前段落内文字或完整公式。';}));
     }
     if(t.association.status==='auto_migrated') d.append(el('p','自动迁移'));
+    d.append(comparison(t,info));
     const replySection=el('section',null,'annotation-replies');replySection.setAttribute('aria-label',`回复 · ${replies.length}`);
     if(replies.length)replySection.append(el('h3',`回复 · ${replies.length}`,'annotation-replies-heading'));
     const replyRows=new Map();
@@ -385,6 +499,7 @@
       const row=messageRow(m,index>0);
       if(m.suggested_replacement){
         const suggestion=m.suggested_replacement,box=el('details',null,'annotation-suggestion');box.append(el('summary',suggestion.status==='applied'?'源码建议 · 已应用':'源码替换建议'));
+        if(suggestion.status==='pending')box.dataset.pending='';
         box.append(el('pre',suggestion.original_chunk),el('pre',suggestion.replacement_chunk));
         const diff=el('pre',suggestion.reason||'点击预览检查源码差异。');box.append(diff);
         const preview=button('预览源码差异',async()=>{try{const envelope={project_id:content.project_id,version_id:content.version_id,request:{operation:'suggestion_preview',thread_id:t.id,message_id:m.id,expected_revision:snapshot.revision}};const response=await adapter.update(envelope);diff.textContent=response.result.diff;}catch(e){diff.textContent=e.message;}});
@@ -406,7 +521,11 @@
     });
     if(replies.length)d.append(replySection);
     const actions=el('div',null,'annotation-card-actions');
-    actions.append(button('回复',()=>openComposer('reply',t)),button(t.resolved?'重新打开':'标记为已解决',()=>update({operation:t.resolved?'reopen':'resolve',thread_id:t.id})));
+    actions.append(button('回复',()=>openComposer('reply',t)));
+    if(document.getElementById('open-team') && !readonly)
+      actions.append(button('分配任务',()=>window.reviewTeam.create({thread:t.id,title:'复核批注'})));
+    if(!t.resolved)actions.append(button(info.tagged?'取消待复核':'已修改，待复核',()=>reviewThreads([t],info.tagged?'cancel':'mark')));
+    actions.append(button(t.resolved?'重新打开':info.tagged?'复核通过并解决':'标记为已解决',()=>reviewThreads([t],t.resolved?'reopen':'resolve')));
     const remove=button('删除批注',()=>{const replies=Math.max(0,t.messages.filter(m=>!m.deleted_at).length-1);if(window.confirm(`删除这条批注及其 ${replies} 条回复？删除后无法在界面恢复。`))update({operation:'delete_thread',thread_id:t.id});});remove.className='annotation-delete';actions.append(remove);if(!readonly)d.append(actions);
     if(t.history.length) {const history=el('details',null,'annotation-message-actions');history.append(el('summary','关联记录'));t.history.forEach(h=>history.append(el('p',h.at+' · '+h.method)));d.append(history);}
     return d;
@@ -485,6 +604,7 @@
     }
     if(window.CSS?.highlights&&window.Highlight)CSS.highlights.set('annotations',new Highlight(...highlights));
     for(const formula of pendingMath.keys())if(!formula.isConnected)pendingMath.delete(formula);
+    document.dispatchEvent(new Event('review-annotations-updated'));
     paintActive();document.body.classList.remove('annotation-margin-active');document.dispatchEvent(new CustomEvent('annotation-layout'));
   }
   function arrange() {}
@@ -517,7 +637,7 @@
     toolbar.hidden=true;if(!ready) return;
     try { pending=selection(); if(pending&&relocation) {const t=relocation;relocation=null;update({operation:'associate',thread_id:t.id,selection:pending});return;}
       if(pending&&editing?.operation==='create'&&!editing.selection){editing.selection=pending;editing.anchor=window.reviewAnnotationDelivery?.anchor(content,pending);editing.warning=null;remember();status.textContent='草稿已关联到当前选区。';return;}
-      if(pending) {toolbar.hidden=false;const rect=getSelection().getRangeAt(0).getBoundingClientRect();toolbar.style.top=Math.max(4,rect.bottom+6)+'px';toolbar.style.left=Math.min(innerWidth-130,Math.max(4,rect.left))+'px';} } catch(e) {status.textContent=e.message;}
+      if(pending) {toolbar.hidden=false;const rect=getSelection().getRangeAt(0).getBoundingClientRect();placeToolbar(rect);} } catch(e) {status.textContent=e.message;}
   });
   document.addEventListener('click',e=>{
     if(!ready||e.target.closest('.annotation-overview,.annotation-mark')) return;
@@ -525,10 +645,12 @@
     if(point&&getSelection().isCollapsed&&!(document.body.classList.contains('live-view')&&document.body.classList.contains('bilingual-view')&&e.target.closest('.review-sentence,.translated-sentence'))) {
       for(const u of atNode(point.startContainer,'text')) {const root=rootFor(u);if(root?.contains(point.startContainer)){const map=coordinates(root),offset=map.offset(point.startContainer,point.startOffset);const t=snapshot.threads.find(t=>{const a=t.association.anchor;return a?.unit_id===u.id&&a.start<=offset&&a.end>offset;});if(t) overlap({...t.association.anchor,start:offset,end:offset+1});break;}}
     }
-    const formula=e.target.closest('[data-annotation-latex]'); if(formula&&!readonly) {const u=atNode(formula,'formula').find(u=>rootFor(u)===formula);if(u){pending={unit_id:u.id,side:'new'};if(relocation){const t=relocation;relocation=null;update({operation:'associate',thread_id:t.id,selection:pending});return;}if(editing?.operation==='create'&&!editing.selection){editing.selection=pending;editing.anchor=window.reviewAnnotationDelivery?.anchor(content,pending);editing.warning=null;remember();return;}toolbar.hidden=false;const r=formula.getBoundingClientRect();toolbar.style.top=r.bottom+'px';toolbar.style.left=Math.min(innerWidth-130,r.left)+'px';}}
+    const formula=e.target.closest('[data-annotation-latex]'); if(formula&&!readonly) {const u=atNode(formula,'formula').find(u=>rootFor(u)===formula);if(u){pending={unit_id:u.id,side:'new'};if(relocation){const t=relocation;relocation=null;update({operation:'associate',thread_id:t.id,selection:pending});return;}if(editing?.operation==='create'&&!editing.selection){editing.selection=pending;editing.anchor=window.reviewAnnotationDelivery?.anchor(content,pending);editing.warning=null;remember();return;}toolbar.hidden=false;const r=formula.getBoundingClientRect();placeToolbar(r);}}
   });
   [sort,identity,category,resolved,location,search].forEach(e=>e.addEventListener('input',()=>{scope=null;render();}));
-  window.reviewAnnotations=Object.freeze({coordinates,selection,refresh,synchronize,update,openComposer,focus,
+  window.reviewAnnotations=Object.freeze({
+    nodeId(anchor){return anchor && rootFor(anchor)?.closest('.review-node')?.dataset.nodeId;},
+    coordinates,selection,refresh,synchronize,update,openComposer,focus,reviewInfo,reviewThreads,reveal,
     getDrafts(){remember(false);return structuredClone(drafts);},restoreDrafts(value){if(readonly)return;Object.assign(drafts,value);const tray=el('div',null,'annotation-drafts');tray.append(el('p','保留的编辑草稿'));Object.entries(value).forEach(([key,d])=>tray.append(button(d.body.slice(0,60)||'空草稿',()=>window.reviewAnnotations.resumeDraft(key))));panel.append(tray);},resumeDraft(key){const d=drafts[key];if(d){openComposer(d.operation,d.thread,d.selection,d.message);editing={...d,key};body.value=d.body;name.value=d.name;author.value=d.author;type.value=d.category;original.value=d.original||'';replacement.value=d.replacement||'';if(d.warning)status.textContent=d.warning;}},
     canRefreshText(){return ready&&!busy&&!externalJob&&!editing&&!relocation&&toolbar.hidden&&
       !snapshot.threads.length&&!Object.keys(drafts).length&&getSelection().isCollapsed;},

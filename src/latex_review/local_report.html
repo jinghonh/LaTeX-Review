@@ -18,10 +18,11 @@ iframe { display:block; width:100%; flex:1; min-height:0; border:0; }
 </head>
 <body>
 <nav aria-label="工作空间导航"><a href="/"><!--icon:arrow-left-->返回工作空间</a><span>__TITLE__</span></nav>
-<iframe title="__TITLE__" src="__WORKER_BASE__/report.html" referrerpolicy="no-referrer"></iframe>
+<iframe data-report-frame title="__TITLE__" src="__WORKER_BASE__/report.html" referrerpolicy="no-referrer"></iframe>
 <script>
 const generation=__GENERATION__;
 const frame=document.querySelector('iframe');
+window.addEventListener('hashchange',()=>frame.contentWindow.reviewPlaces?.followLink());
 let lastStatus=0,checking=false;
 function acceptGeneration(current){
   if(!current)return;

@@ -14,30 +14,23 @@
   function jump(node) {
     if (!node) return;
     if(!node.querySelector('.review-node'))window.reviewMath?.prioritize?.(node);
+    document.querySelector('.search-target')?.classList.remove('search-target');
+    node.classList.add('search-target');
     node.scrollIntoView({block:'start'});
     node.setAttribute('tabindex', '-1'); node.focus({preventScroll:true});
   }
-  function find() {
-    const results = document.getElementById('live-results');
-    if (!results) return;
-    results.replaceChildren();
-    const query = search.value.trim().toLocaleLowerCase();
-    const matches = query ? window.reviewSearch.find(query) : [];
-    matches.forEach(match => {
-      const node = match.target;
-      const item = document.createElement('li'), button = document.createElement('button');
-      button.type = 'button'; button.textContent = (match.translated ? '中文译文：' : '') + match.snippet.replace(/\s+/g, ' ');
-      button.addEventListener('click', () => {
-        if (match.translated) {
-          mode.value = 'bilingual'; mode.dispatchEvent(new Event('change'));
-        }
-        jump(node);
-      }); item.append(button); results.append(item);
-    });
-    document.getElementById('live-search-status').textContent = query ? `找到 ${matches.length} 处。` : '输入文字搜索当前论文。';
-  }
-  if (search) { search.value = saved?.query || ''; search.addEventListener('input', find); find(); }
   const panel = document.getElementById('live-navigation');
+  const find = search ? window.reviewSearch.connect({
+    input:search, panel, results:document.getElementById('live-results'),
+    status:document.getElementById('live-search-status'), savedScope:saved?.searchScope,
+    visit(item) {
+      if (item.translated) {
+        mode.value = 'bilingual'; mode.dispatchEvent(new Event('change'));
+      }
+      jump(item.target);
+    }
+  }) : () => {};
+  if (search) { search.value = saved?.query || ''; find(); }
   if (panel && saved) panel.open = !!saved.open;
   const mode = document.getElementById('translation-mode');
   if (mode && ['original', 'bilingual'].includes(saved?.mode)) {
@@ -50,7 +43,7 @@
     const paragraphs = Array.from(paper.querySelectorAll('.node-paragraph,.node-figure'));
     const near = paragraphs.filter(node => node.getBoundingClientRect().top <= 120).at(-1) ||
       sections.filter(node => node.getBoundingClientRect().top <= 120).at(-1);
-    const state = {sections: window.reviewSections.snapshot(), scroll:window.scrollY, query:search?.value || '', open:panel?.open || false,
+    const state = {sections: window.reviewSections.snapshot(), scroll:window.scrollY, query:search?.value || '', searchScope:document.getElementById('search-scope')?.value, open:panel?.open || !!document.querySelector('.search-float:not([hidden])'),
       mode:mode?.value, paragraph:near && paragraphs.includes(near) ? near.id : null,
       paragraphIndex:paragraphs.indexOf(near), section:near ? heading(near) : '', index:sections.indexOf(near),
       occurrence:near ? sections.slice(0, sections.indexOf(near)).filter(item => heading(item) === heading(near)).length : 0,
@@ -137,6 +130,9 @@
         !item || item.citations.length || document.getElementById('new-'+change.new) ||
         !document.getElementById('reference-preview')?.hidden ||
         !window.reviewRefreshTranslationUnit?.(change.old,change.new)) return false;
+    document.querySelectorAll('.diagnostic-jump').forEach(link => {
+      if (link.dataset.node === change.old) link.dataset.node = change.new;
+    });
     node.id = 'new-'+change.new;
     node.dataset.nodeId = change.new;
     span.id = node.id+'-sentence-1';
